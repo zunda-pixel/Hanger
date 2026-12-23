@@ -53,6 +53,7 @@
 - 機能はライブラリのターゲットに置き、実行ファイルのターゲットは引数の解釈と端末の表示だけにする。ターゲットの役割は README の表を参照。
 - 自前で書く前に、標準ライブラリ、Apple のフレームワーク、依存しているライブラリに使えるものがないか見る。依存ライブラリは、使う機能と同じ PR で足す。
 - Private API を使うときは [ApplePrivateAPI](https://github.com/zunda-pixel/ApplePrivateAPI) の宣言を使う。必要な API が未収録なら、ApplePrivateAPI に追加し、Hanger の依存を更新して使う。このリポジトリに宣言を直接書かない。
+- Mac アプリは AppKit だけで作る。SwiftUI は使わない。`import SwiftUI` も、`NSHostingController` や `NSHostingView` で SwiftUI の View を載せることもしない。
 - エラーを握りつぶさない。利用者に見せるエラーには、何が起きたかと、次に何をすればよいかを書く。
 - アプリの画面に出す日時、数、データの大きさは、文字列をつないで組み立てず `FormatStyle` を使い、端末の設定に従わせる。
 
