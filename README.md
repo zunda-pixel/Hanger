@@ -3,7 +3,7 @@
 Run Claude Code and Codex across several Macs, and let them share the iOS simulators you already have.
 
 > [!NOTE]
-> Hanger is at an early stage. It can run agent sessions on one Mac. Sharing simulators and using several
+> Hanger is at an early stage. It can run agent sessions and share simulators on one Mac. Using several
 > Macs come next. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
 
 ## Why
@@ -54,6 +54,20 @@ hanger session new --agent codex --continue # resume the latest conversation
   not, pass `--executable`.
 - Sessions end when `hangerd` stops. Use `--continue` or `--resume` to pick the conversation up again.
 - Keep `hangerd` next to `hanger`, and run `hanger daemon install` again after moving them.
+
+## Sharing simulators
+
+```sh
+udid=$(hanger sim take --device "iPhone 18 Pro")  # waits for a free one, boots it and prints its UDID
+hanger sim list
+hanger sim release
+```
+
+- `--device` takes a device type, a simulator's name or a UDID. Leave it out to accept any simulator.
+- Inside a session the simulator belongs to that session. Elsewhere it belongs to the process that ran the
+  command. Either way, it is returned when its holder ends.
+- Simulators that something else booted are never lent out or shut down.
+- Simulators that Hanger booted shut down after five minutes without a holder, and when `hangerd` stops.
 
 ## Development
 

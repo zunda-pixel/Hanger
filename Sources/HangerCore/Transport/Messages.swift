@@ -64,6 +64,9 @@ public enum Request: Codable, Sendable, Equatable {
   case listSessions
   case stopSession(id: UUID)
   case attach(id: UUID, size: TerminalSize)
+  case listSimulators
+  case takeSimulator(SimulatorRequest)
+  case releaseSimulator(SimulatorRelease)
 }
 
 public enum AttachControl: Codable, Sendable, Equatable {
@@ -75,5 +78,8 @@ public enum Response: Codable, Sendable, Equatable {
   case session(Session)
   case sessions([Session])
   case exited(code: Int32)
+  case simulators(SimulatorOverview)
+  case simulator(SimulatorDevice)
+  case released(simulatorIDs: [String])
   case failure(message: String)
 }

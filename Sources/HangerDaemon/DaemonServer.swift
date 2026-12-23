@@ -10,13 +10,16 @@ public struct DaemonStartError: Error, CustomStringConvertible {
 public final class DaemonServer: Sendable {
   private let paths: HangerPaths
   private let manager: SessionManager
+  private let simulators: SimulatorPool
 
   public init(
     paths: HangerPaths,
-    manager: SessionManager
+    manager: SessionManager,
+    simulators: SimulatorPool = SimulatorPool()
   ) {
     self.paths = paths
     self.manager = manager
+    self.simulators = simulators
   }
 
   public func run(onReady: @escaping @Sendable () -> Void = {}) async throws {
@@ -26,6 +29,10 @@ public final class DaemonServer: Sendable {
     let socketPath = paths.socket.path(percentEncoded: false)
     unsafe unlink(socketPath)
     defer { unsafe unlink(socketPath) }
+
+    await manager.setSessionEndHandler { [simulators] id in
+      await simulators.holderEnded(.session(id))
+    }
 
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .unix(path: socketPath)
@@ -58,7 +65,10 @@ public final class DaemonServer: Sendable {
     } catch {
       result = .failure(error)
     }
-    await Task { await manager.stopAll() }.value
+    await Task {
+      await manager.stopAll()
+      await simulators.shutDownAll()
+    }.value
     try result.get()
   }
 
@@ -117,10 +127,50 @@ public final class DaemonServer: Sendable {
       try await connection.send(Response.sessions(manager.sessions))
     case .stopSession(let id):
       try await connection.send(Response.session(manager.stop(id)))
+    case .listSimulators:
+      try await connection.send(Response.simulators(simulators.overview()))
+    case .takeSimulator(let request):
+      try await whileConnected(connection) { [self] in
+        let response: Response
+        do {
+          response = .simulator(try await takeSimulator(request))
+        } catch {
+          response = .failure(message: "\(error)")
+        }
+        try await connection.send(response)
+      }
+    case .releaseSimulator(let release):
+      try await connection.send(Response.released(simulatorIDs: simulators.release(release)))
     case .attach(let id, let size):
       let attachment = try await manager.attach(id, size: size)
       try? await relay(attachment, on: connection)
       await manager.detach(attachment)
+    }
+  }
+
+  private func takeSimulator(_ request: SimulatorRequest) async throws -> SimulatorDevice {
+    guard case .session(let id) = request.holder else { return try await simulators.take(request) }
+    guard await manager.isAlive(id) else { throw SessionError.notFound(id) }
+    let device = try await simulators.take(request)
+    guard await manager.isAlive(id) else {
+      await simulators.holderEnded(request.holder)
+      throw SimulatorPoolError.holderEnded
+    }
+    return device
+  }
+
+  private func whileConnected(
+    _ connection: FrameConnection,
+    _ operation: @escaping @Sendable () async throws -> Void
+  ) async throws {
+    try await withThrowingTaskGroup { group in
+      group.addTask { try await operation() }
+      group.addTask {
+        while try await connection.receive() != nil {}
+        throw TransportError.closed
+      }
+      defer { group.cancelAll() }
+      try await group.next()
     }
   }
 

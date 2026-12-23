@@ -44,6 +44,27 @@ public struct DaemonClient: Sendable {
     return sessions
   }
 
+  public func simulators() async throws -> SimulatorOverview {
+    guard case .simulators(let overview) = try await request(.listSimulators) else {
+      throw TransportError.unexpectedFrame
+    }
+    return overview
+  }
+
+  public func takeSimulator(_ request: SimulatorRequest) async throws -> SimulatorDevice {
+    guard case .simulator(let device) = try await self.request(.takeSimulator(request)) else {
+      throw TransportError.unexpectedFrame
+    }
+    return device
+  }
+
+  public func releaseSimulator(_ release: SimulatorRelease) async throws -> [String] {
+    guard case .released(let ids) = try await request(.releaseSimulator(release)) else {
+      throw TransportError.unexpectedFrame
+    }
+    return ids
+  }
+
   public func attach(
     to id: UUID,
     size: TerminalSize
