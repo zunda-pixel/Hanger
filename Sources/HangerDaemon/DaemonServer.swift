@@ -12,17 +12,20 @@ public final class DaemonServer: Sendable {
   private let manager: SessionManager
   private let simulators: SimulatorPool
   private let peers: PeerService
+  private let workspaces: WorkspaceManager
 
   public init(
     paths: HangerPaths,
     manager: SessionManager,
     simulators: SimulatorPool = SimulatorPool(),
-    peers: PeerService? = nil
+    peers: PeerService? = nil,
+    workspaces: WorkspaceManager? = nil
   ) {
     self.paths = paths
     self.manager = manager
     self.simulators = simulators
     self.peers = peers ?? PeerService(paths: paths)
+    self.workspaces = workspaces ?? WorkspaceManager(paths: paths)
   }
 
   public func run(onReady: @escaping @Sendable () -> Void = {}) async throws {
@@ -30,6 +33,7 @@ public final class DaemonServer: Sendable {
     let lock = try acquireLock()
     defer { close(lock) }
     try await peers.open()
+    try await workspaces.open()
     let socketPath = paths.socket.path(percentEncoded: false)
     unsafe unlink(socketPath)
     defer { unsafe unlink(socketPath) }
@@ -122,7 +126,8 @@ public final class DaemonServer: Sendable {
     on connection: FrameConnection
   ) async throws {
     switch request {
-    case .createSession, .listSessions, .stopSession, .attach:
+    case .createSession, .listSessions, .stopSession, .attach, .listCommits, .createWorkspace,
+      .listWorkspaces, .removeWorkspace:
       try await handle(request, on: connection)
     default:
       try await connection.send(
@@ -179,6 +184,21 @@ public final class DaemonServer: Sendable {
       }
     case .releaseSimulator(let release):
       try await connection.send(Response.released(simulatorIDs: simulators.release(release)))
+    case .listCommits(let repository):
+      try await connection.send(Response.commits(workspaces.tips(of: repository)))
+    case .createWorkspace(let request):
+      let bundle = try await workspaces.receiveUpload(from: connection)
+      defer { try? FileManager.default.removeItem(at: bundle) }
+      try await connection.send(Response.workspace(workspaces.create(request, from: bundle)))
+    case .listWorkspaces:
+      let directories = await activeDirectories()
+      let statuses = await workspaces.statuses { directories.contains(where: $0.contains) }
+      try await connection.send(Response.workspaces(statuses))
+    case .removeWorkspace(let id, let force):
+      let removed = try await workspaces.remove(id, force: force) {
+        await self.activeDirectories().contains(where: $0.contains)
+      }
+      try await connection.send(Response.workspace(removed))
     case .listHosts:
       try await connection.send(Response.hosts(peers.hosts()))
     case .listNearbyHosts:
@@ -194,6 +214,10 @@ public final class DaemonServer: Sendable {
       try? await relay(attachment, on: connection)
       await manager.detach(attachment)
     }
+  }
+
+  private func activeDirectories() async -> [String] {
+    await manager.sessions.filter(\.state.isAlive).map(\.workingDirectory)
   }
 
   private func takeSimulator(_ request: SimulatorRequest) async throws -> SimulatorDevice {

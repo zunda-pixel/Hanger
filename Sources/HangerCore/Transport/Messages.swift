@@ -69,6 +69,10 @@ public indirect enum Request: Codable, Sendable, Equatable {
   case listSimulators
   case takeSimulator(SimulatorRequest)
   case releaseSimulator(SimulatorRelease)
+  case listCommits(Repository)
+  case createWorkspace(WorkspaceRequest)
+  case listWorkspaces
+  case removeWorkspace(id: String, force: Bool)
   case listHosts
   case listPairedHosts
   case listNearbyHosts
@@ -82,6 +86,10 @@ public enum AttachControl: Codable, Sendable, Equatable {
   case resize(TerminalSize)
 }
 
+public enum UploadControl: Codable, Sendable, Equatable {
+  case finished
+}
+
 public enum Response: Codable, Sendable, Equatable {
   case status(DaemonStatus)
   case session(Session)
@@ -91,6 +99,9 @@ public enum Response: Codable, Sendable, Equatable {
   case simulators(SimulatorOverview)
   case simulator(SimulatorDevice)
   case released(simulatorIDs: [String])
+  case commits([String])
+  case workspace(Workspace)
+  case workspaces([WorkspaceStatus])
   case hosts([HostStatus])
   case pairedHosts([PairedHost])
   case nearbyHosts([NearbyHost])

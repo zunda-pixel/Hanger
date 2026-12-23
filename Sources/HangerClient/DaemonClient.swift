@@ -16,6 +16,8 @@ public enum DaemonClientError: Error, Equatable, CustomStringConvertible {
 }
 
 public struct DaemonClient: Sendable {
+  private static let uploadChunkLength = 256 * 1024
+
   public let paths: HangerPaths
   public let hostID: String?
 
@@ -87,6 +89,65 @@ public struct DaemonClient: Sendable {
       throw TransportError.unexpectedFrame
     }
     return ids
+  }
+
+  public func commits(of repository: Repository) async throws -> [String] {
+    guard case .commits(let commits) = try await request(.listCommits(repository)) else {
+      throw TransportError.unexpectedFrame
+    }
+    return commits
+  }
+
+  public func createWorkspace(
+    _ request: WorkspaceRequest,
+    from bundle: URL
+  ) async throws -> Workspace {
+    let connection = try await connect()
+    defer { connection.cancel() }
+    try await send(.createWorkspace(request), on: connection)
+    let response = try await withThrowingTaskGroup(of: Response?.self) { group in
+      group.addTask { try await connection.receive(Response.self) }
+      group.addTask {
+        let file = try FileHandle(forReadingFrom: bundle)
+        defer { try? file.close() }
+        do {
+          while let data = try file.read(upToCount: Self.uploadChunkLength), !data.isEmpty {
+            try await connection.send(.bytes(data))
+          }
+          try await connection.send(UploadControl.finished)
+        } catch is NWError {
+        }
+        return nil
+      }
+      defer { group.cancelAll() }
+      while let result = try await group.next() {
+        if let result { return result }
+      }
+      throw TransportError.closed
+    }
+    return try workspace(from: response)
+  }
+
+  public func workspaces() async throws -> [WorkspaceStatus] {
+    guard case .workspaces(let workspaces) = try await request(.listWorkspaces) else {
+      throw TransportError.unexpectedFrame
+    }
+    return workspaces
+  }
+
+  public func removeWorkspace(
+    _ id: String,
+    force: Bool = false
+  ) async throws -> Workspace {
+    try workspace(from: try await request(.removeWorkspace(id: id, force: force)))
+  }
+
+  private func workspace(from response: Response) throws -> Workspace {
+    switch response {
+    case .workspace(let workspace): return workspace
+    case .failure(let message): throw DaemonClientError.rejected(message)
+    default: throw TransportError.unexpectedFrame
+    }
   }
 
   public func hosts() async throws -> [HostStatus] {
@@ -171,11 +232,18 @@ public struct DaemonClient: Sendable {
     return connection
   }
 
+  private func send(
+    _ request: Request,
+    on connection: FrameConnection
+  ) async throws {
+    try await connection.send(hostID.map { .relay(hostID: $0, request) } ?? request)
+  }
+
   private func exchange(
     _ request: Request,
     on connection: FrameConnection
   ) async throws -> Response {
-    try await connection.send(hostID.map { .relay(hostID: $0, request) } ?? request)
+    try await send(request, on: connection)
     let response = try await connection.receive(Response.self)
     if case .failure(let message) = response { throw DaemonClientError.rejected(message) }
     return response

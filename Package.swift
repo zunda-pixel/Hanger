@@ -36,9 +36,13 @@ let package = Package(
     .target(name: "HangerCore"),
     .target(name: "HangerClient", dependencies: ["HangerCore"]),
     .target(
+      name: "HangerGit",
+      dependencies: ["HangerCore", .product(name: "Subprocess", package: "swift-subprocess")]
+    ),
+    .target(
       name: "HangerDaemon",
       dependencies: [
-        "HangerCore",
+        "HangerCore", "HangerGit",
         .product(name: "Crypto", package: "swift-crypto"),
         .product(name: "Subprocess", package: "swift-subprocess"),
         .product(name: "SwiftASN1", package: "swift-asn1"),
@@ -55,7 +59,7 @@ let package = Package(
     .executableTarget(
       name: "hanger",
       dependencies: [
-        "HangerCore", "HangerClient", "HangerMCP",
+        "HangerCore", "HangerClient", "HangerGit", "HangerMCP",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ]
     ),
@@ -74,7 +78,7 @@ let package = Package(
     .testTarget(
       name: "HangerDaemonTests",
       dependencies: [
-        "HangerCore", "HangerClient", "HangerDaemon", "HangerMCP",
+        "HangerCore", "HangerClient", "HangerDaemon", "HangerGit", "HangerMCP",
         .product(name: "MCP", package: "swift-sdk"),
         .product(name: "Subprocess", package: "swift-subprocess"),
       ]

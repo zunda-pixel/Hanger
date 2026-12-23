@@ -97,6 +97,12 @@ struct HostCommand: AsyncParsableCommand {
 }
 
 enum HostTable {
+  static func client(on host: String?) async throws -> DaemonClient {
+    let client = DaemonClient()
+    guard let host else { return client }
+    return client.on(try find(host, in: try await client.pairedHosts()).id)
+  }
+
   static func render(_ hosts: [HostStatus]) -> String {
     Columns.align(
       [["ID", "NAME", "STATE", "ADDRESS"]]
