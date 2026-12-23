@@ -93,12 +93,16 @@ Once Macs are paired, start sessions on either of them and use them from both:
 
 ```sh
 hanger session new --on "Mac Studio" --agent claude --repo ~/src/my-app
+hanger session new --on auto --agent claude   # the Mac with the most room
 hanger session list                         # sessions on every paired Mac
 hanger session attach 1a2b                  # wherever it runs
 hanger host status                          # how busy each Mac and session is
 ```
 
 - A session keeps running on its Mac when the connection drops. Attach again to continue.
+- `--on auto` compares idle cores, free memory and running sessions, and avoids Macs that are hot, short of
+  memory or low on disk. This Mac wins when the others are hardly better. Every Mac needs the agent installed
+  and signed in, as Hanger does not check that.
 
 ### Your code on the other Mac
 

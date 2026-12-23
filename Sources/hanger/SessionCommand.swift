@@ -18,7 +18,11 @@ struct SessionCommand: AsyncParsableCommand {
     @Option(help: "The agent to run.")
     var agent: AgentKind
 
-    @Option(help: "The paired Mac to run on, by name or ID. It gets its own copy of the repository.")
+    @Option(
+      help: """
+        The Mac to run on: a paired one's name or ID, or auto for the one with the most room. The \
+        session gets its own copy of the repository.
+        """)
     var on: String?
 
     @Option(help: "The new branch for that copy.")
@@ -48,6 +52,8 @@ struct SessionCommand: AsyncParsableCommand {
     @Argument(parsing: .postTerminator, help: "Arguments for the agent, after --.")
     var arguments: [String] = []
 
+    private var choosesHost: Bool { on == HostTable.automatic }
+
     private var sendsCopy: Bool { on != nil && !noCopy && workspace == nil }
 
     func validate() throws {
@@ -58,6 +64,10 @@ struct SessionCommand: AsyncParsableCommand {
       if noCopy && workspace != nil {
         throw ValidationError("Use either --no-copy or --workspace.")
       }
+      if choosesHost && (workspace != nil || continueLatest || resume != nil) {
+        throw ValidationError(
+          "Copies and conversations stay on one Mac. Use --on with its name instead of auto.")
+      }
       if branch != nil && !sendsCopy { throw ValidationError("--branch needs a new copy.") }
       if sendsCopy && (continueLatest || resume != nil) {
         throw ValidationError(
@@ -67,7 +77,8 @@ struct SessionCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-      let client = try await HostTable.client(on: on)
+      let client =
+        choosesHost ? try await HostTable.leastBusy() : try await HostTable.client(on: on)
       let directory = URL(filePath: repo, directoryHint: .isDirectory).standardizedFileURL
       var path = directory.path(percentEncoded: false)
       if path.count > 1, path.hasSuffix("/") { path.removeLast() }

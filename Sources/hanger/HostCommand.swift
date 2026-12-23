@@ -110,6 +110,18 @@ struct HostCommand: AsyncParsableCommand {
 }
 
 enum HostTable {
+  static let automatic = "auto"
+
+  static func leastBusy() async throws -> DaemonClient {
+    let client = DaemonClient()
+    guard let best = Placement.best(among: try await client.resourcesEverywhere()) else {
+      throw ValidationError("No Mac reported its load.")
+    }
+    let name = best.host?.name ?? "this Mac"
+    FileHandle.standardError.write(Data("Running on \(name).\n".utf8))
+    return best.host.map { client.on($0.id) } ?? client
+  }
+
   static func client(on host: String?) async throws -> DaemonClient {
     let client = DaemonClient()
     guard let host else { return client }
