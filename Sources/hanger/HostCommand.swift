@@ -1,0 +1,109 @@
+import ArgumentParser
+import Foundation
+import HangerClient
+import HangerCore
+
+struct HostCommand: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "host",
+    abstract: "Pair this Mac with your other Macs.",
+    subcommands: [List.self, Invite.self, Pair.self, Remove.self]
+  )
+
+  struct List: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "List paired Macs.")
+
+    func run() async throws {
+      let hosts = try await DaemonClient().hosts()
+      print(hosts.isEmpty ? "No paired Macs." : HostTable.render(hosts))
+    }
+  }
+
+  struct Invite: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Let another Mac pair with this one.",
+      discussion: """
+        A paired Mac can run any command on this one, as you. Only give the code to a Mac you own. \
+        It works once, for ten minutes.
+        """)
+
+    func run() async throws {
+      let invitation = try await DaemonClient().inviteHost()
+      let port = invitation.port == HostAddress.defaultPort ? "" : ":\(invitation.port)"
+      print(
+        """
+        On the other Mac, run this with this Mac's name or address:
+
+          hanger host pair <address>\(port) \(invitation.code)
+        """)
+    }
+  }
+
+  struct Pair: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Pair with a Mac that ran `hanger host invite`.",
+      discussion: "Each Mac can then run any command on the other one, as you.")
+
+    @Argument(help: "The other Mac's name or address, with :port if it is not the usual one.")
+    var address: String
+
+    @Argument(help: "The code it shows. Leave it out to be asked for it.")
+    var code: String?
+
+    func run() async throws {
+      guard let address = HostAddress(address) else {
+        throw ValidationError("“\(address)” is not a name or an address.")
+      }
+      if code == nil { print("Code: ", terminator: "") }
+      guard let code = PairingCode(code ?? readLine() ?? "") else {
+        throw ValidationError("A code has \(PairingCode.length) letters and digits.")
+      }
+      let host = try await DaemonClient().pairHost(at: address, code: code)
+      print("Paired with \(host.name).")
+    }
+  }
+
+  struct Remove: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Stop trusting a paired Mac.",
+      discussion: "Run it on the other Mac too, which otherwise keeps trusting this one.")
+
+    @Argument(help: "The Mac's name, or the start of its ID.")
+    var host: String
+
+    func run() async throws {
+      let client = DaemonClient()
+      let match = try HostTable.find(host, in: try await client.hosts().map(\.host))
+      print("Removed \(try await client.removeHost(match.id).name).")
+    }
+  }
+}
+
+enum HostTable {
+  static func render(_ hosts: [HostStatus]) -> String {
+    Columns.align(
+      [["ID", "NAME", "STATE", "ADDRESS"]]
+        + hosts.map {
+          [
+            String($0.host.id.prefix(8)), $0.host.name, $0.isReachable ? "online" : "offline",
+            $0.host.address.description,
+          ]
+        })
+  }
+
+  static func find(
+    _ text: String,
+    in hosts: [PairedHost]
+  ) throws -> PairedHost {
+    let named = hosts.filter { $0.name == text }
+    let matches =
+      named.isEmpty ? hosts.filter { !text.isEmpty && $0.id.hasPrefix(text.lowercased()) } : named
+    guard let match = matches.first else {
+      throw ValidationError("No paired Mac is called “\(text)”. See `hanger host list`.")
+    }
+    guard matches.count == 1 else {
+      throw ValidationError("Several paired Macs match “\(text)”. Use the ID.")
+    }
+    return match
+  }
+}

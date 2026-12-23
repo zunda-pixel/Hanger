@@ -17,7 +17,16 @@ struct HangerdCommand: AsyncParsableCommand {
     let shims = Bundle.main.executableURL.map {
       SessionShims(paths: paths, toolDirectory: $0.deletingLastPathComponent())
     }
-    let server = DaemonServer(paths: paths, manager: SessionManager(shims: shims))
+    var port = HostAddress.defaultPort
+    if let text = ProcessInfo.processInfo.environment["HANGER_PORT"] {
+      guard let number = UInt16(text), number > 0 else {
+        throw ValidationError("HANGER_PORT must be a port number.")
+      }
+      port = number
+    }
+    let server = DaemonServer(
+      paths: paths, manager: SessionManager(shims: shims),
+      peers: PeerService(paths: paths, port: port))
     let task = Task {
       try await server.run {
         let line = "hangerd is listening on \(paths.socket.path(percentEncoded: false))\n"

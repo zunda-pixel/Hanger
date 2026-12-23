@@ -21,6 +21,8 @@ public struct HangerPaths: Sendable, Equatable {
   }
 
   public var socket: URL { root.appending(path: "hangerd.sock") }
+  public var identity: URL { root.appending(path: "identity.json") }
+  public var hosts: URL { root.appending(path: "hosts.json") }
   public var logs: URL { root.appending(path: "logs", directoryHint: .isDirectory) }
 
   public var isSocketPathUsable: Bool {
