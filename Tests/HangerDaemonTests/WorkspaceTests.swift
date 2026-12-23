@@ -171,6 +171,13 @@ import Testing
       await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
       let work = try await fixture.git.at(nested)("rev-parse", "HEAD@{1}")
 
+      // Pushing only the outer repository does not save the commit inside.
+      try await fixture.git.at(nested)("checkout", "--quiet", work)
+      try await copy(
+        "-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "--quiet", "-am", "Bump")
+      try await copy("update-ref", "refs/remotes/origin/bump", "HEAD")
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+
       // Git keeps a submodule's commits after its files are gone.
       try await copy("submodule", "--quiet", "deinit", "--force", "library")
       await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
@@ -299,10 +306,13 @@ import Testing
     }
   }
 
-  @Test func keepsAWorkspaceThatAWorktreeOutsideDependsOn() async throws {
+  @Test(arguments: ["side", "-side"])
+  func keepsAWorkspaceThatAWorktreeOutsideDependsOn(_ name: String) async throws {
     try await withFixture { fixture in
       let (workspace, _) = try await fixture.send()
-      try await fixture.git(in: workspace)("worktree", "add", "--quiet", "../side")
+      try await fixture.git(in: workspace)(
+        "worktree", "add", "--quiet", "-b", "side",
+        name == "side" ? "../side" : workspace.path + name)
       await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
     }
   }

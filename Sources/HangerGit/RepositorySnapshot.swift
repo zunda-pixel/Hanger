@@ -140,7 +140,7 @@ extension Git {
         stores.append(file.deletingLastPathComponent())
       }
     }
-    return stores
+    return stores.sorted { $0.pathComponents.count < $1.pathComponents.count }
   }
 
   private func revealHidden() async throws {

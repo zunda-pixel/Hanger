@@ -223,19 +223,23 @@ public actor WorkspaceManager {
     try createScratch()
     let root = git.at(
       URL(filePath: record.workspace.path, directoryHint: .isDirectory).resolvingSymlinksInPath())
-    let rootPath = root.directory.path(percentEncoded: false)
+    let rootPath = Self.path(of: root.directory)
     let original = [
       record.tree,
       try await root("rev-parse", "--verify", "\(record.snapshot)^{tree}"),
       try await root("rev-parse", "--verify", "\(record.snapshot)^^{tree}"),
     ]
-    var known = [record.snapshot]
+    var known: Set = [
+      record.snapshot, try await root("rev-parse", "--verify", "\(record.snapshot)^"),
+    ]
     var pending = [root.directory]
     var visited: Set<String> = []
     while let directory = pending.popLast()?.resolvingSymlinksInPath() {
-      let path = directory.path(percentEncoded: false)
+      let path = Self.path(of: directory)
       guard visited.insert(path).inserted else { continue }
-      guard path.hasPrefix(rootPath) else { return "a worktree that depends on it at \(path)" }
+      guard path == rootPath || path.hasPrefix(rootPath + "/") else {
+        return "a worktree that depends on it at \(path)"
+      }
       let place = path == rootPath ? "" : " in \(path.dropFirst(rootPath.count))"
       let git = root.at(directory)
       guard let tree = try? await git.workingTree(scratch: paths.uploads, revealingHidden: true),
@@ -243,8 +247,7 @@ public actor WorkspaceManager {
         let committed = try? await git("rev-parse", "--verify", "HEAD^{tree}"),
         Set([tree, staged]).isSubset(of: original + [committed])
       else { return "uncommitted changes\(place)" }
-      known += try await git.gitlinks(in: tree).map(\.commit)
-      known += try await git.gitlinks(in: committed).map(\.commit)
+      known.formUnion(try await git.submoduleCommits(recordedBy: known))
       if try await git.hasUnpushedCommits(besides: known) {
         return "commits or stashes\(place) that are on no remote branch"
       }
@@ -253,6 +256,7 @@ public actor WorkspaceManager {
           "GIT_DIR": module.path(percentEncoded: false),
           "GIT_WORK_TREE": module.path(percentEncoded: false),
         ])
+        known.formUnion(try await store.submoduleCommits(recordedBy: known))
         if try await store.hasUnpushedCommits(besides: known) {
           return "commits or stashes in the submodule \(module.lastPathComponent) that are on no "
             + "remote branch"
@@ -261,6 +265,11 @@ public actor WorkspaceManager {
       pending += try await git.nestedRepositories(in: tree) + git.linkedWorktrees()
     }
     return nil
+  }
+
+  private static func path(of directory: URL) -> String {
+    let path = directory.resolvingSymlinksInPath().path(percentEncoded: false)
+    return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
   }
 
   private func discard(
@@ -357,7 +366,15 @@ extension Repository {
 }
 
 extension Git {
-  fileprivate func hasUnpushedCommits(besides known: [String]) async throws -> Bool {
+  fileprivate func submoduleCommits(recordedBy commits: Set<String>) async throws -> [String] {
+    var recorded: [String] = []
+    for commit in try await existingCommits(commits) {
+      recorded += try await gitlinks(in: commit).map(\.commit)
+    }
+    return recorded
+  }
+
+  fileprivate func hasUnpushedCommits(besides known: Set<String>) async throws -> Bool {
     var candidates: [String] = []
     if try await succeeds("rev-parse", "--verify", "--quiet", "refs/stash") {
       candidates += try await self("log", "--walk-reflogs", "--format=%H", "refs/stash", "--")
