@@ -169,7 +169,13 @@ import Testing
         "-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "--quiet", "-am", "Work")
       try await fixture.git.at(nested)("checkout", "--quiet", "--detach", "HEAD^")
       await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
-      try await fixture.git.at(nested)("update-ref", "refs/remotes/origin/work", "HEAD@{1}")
+      let work = try await fixture.git.at(nested)("rev-parse", "HEAD@{1}")
+
+      // Git keeps a submodule's commits after its files are gone.
+      try await copy("submodule", "--quiet", "deinit", "--force", "library")
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+      let store = URL(filePath: workspace.path).appending(path: ".git/modules/library/refs/remotes")
+      try fixture.write(work + "\n", to: "origin/work", in: store)
       try await fixture.remove(workspace)
     }
   }
@@ -231,6 +237,95 @@ import Testing
       for command in commands { try await copy.run(command.split(separator: " ").map(String.init)) }
       #expect(try await copy("status", "--porcelain").isEmpty)
       await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+    }
+  }
+
+  @Test(arguments: ["--assume-unchanged", "--skip-worktree"])
+  func keepsChangesGitWasToldToIgnore(_ flag: String) async throws {
+    try await withFixture { fixture in
+      let (workspace, _) = try await fixture.send()
+      let copy = fixture.git(in: workspace)
+      try await copy("update-index", flag, "b.txt")
+      try fixture.write("agent", to: "b.txt", in: URL(filePath: workspace.path))
+      #expect(try await copy("status", "--porcelain").isEmpty)
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+      try fixture.write("two", to: "b.txt", in: URL(filePath: workspace.path))
+      try await fixture.remove(workspace)
+    }
+  }
+
+  private func commit(_ text: String, amending: Bool = false, in copy: Git) async throws {
+    try Data(text.utf8).write(to: copy.directory.appending(path: "b.txt"))
+    try await copy.run(
+      ["-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "--quiet", "--all"]
+        + ["-m", text] + (amending ? ["--amend"] : []))
+  }
+
+  @Test func letsGoOfPushedWorkThatWasRewritten() async throws {
+    try await withFixture { fixture in
+      let origin = fixture.root.appending(path: "origin.git").path(percentEncoded: false)
+      try await fixture.git("clone", "--quiet", "--bare", ".", origin)
+      let (workspace, _) = try await fixture.send()
+      let copy = fixture.git(in: workspace)
+      try await copy("remote", "add", "origin", origin)
+      try await commit("draft", in: copy)
+      try await commit("final", amending: true, in: copy)
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+      try await copy("push", "--quiet", "origin", "HEAD")
+      try await fixture.remove(workspace)
+    }
+  }
+
+  @Test func ignoresTagsThatWereFetched() async throws {
+    try await withFixture { fixture in
+      try await fixture.git("checkout", "--quiet", "--detach")
+      try await commit("release", in: fixture.git)
+      try await fixture.git("tag", "v1")
+      try await fixture.git("checkout", "--quiet", "main")
+      let (workspace, _) = try await fixture.send()
+      try await fixture.git(in: workspace)(
+        "fetch", "--quiet", fixture.source.path(percentEncoded: false), "--tags")
+      try await fixture.remove(workspace)
+    }
+  }
+
+  @Test func letsGoOfAnUntouchedCopyWithOtherRepositoriesInside() async throws {
+    try await withFixture { fixture in
+      let nested = fixture.source.appending(path: "nested", directoryHint: .isDirectory)
+      try await fixture.git("clone", "--quiet", ".", nested.path(percentEncoded: false))
+      try fixture.write("edited", to: "b.txt")
+      let (workspace, _) = try await fixture.send()
+      try await fixture.remove(workspace)
+    }
+  }
+
+  @Test func keepsAWorkspaceThatAWorktreeOutsideDependsOn() async throws {
+    try await withFixture { fixture in
+      let (workspace, _) = try await fixture.send()
+      try await fixture.git(in: workspace)("worktree", "add", "--quiet", "../side")
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+    }
+  }
+
+  @Test func keepsWorkOnAnUnbornBranch() async throws {
+    try await withFixture { fixture in
+      let (workspace, _) = try await fixture.send()
+      try await fixture.git(in: workspace)("switch", "--quiet", "--orphan", "fresh")
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+    }
+  }
+
+  @Test func keepsWorkInLinkedWorktrees() async throws {
+    try await withFixture { fixture in
+      let (workspace, _) = try await fixture.send()
+      let copy = fixture.git(in: workspace)
+      try await copy("worktree", "add", "--quiet", "-b", "other", "ignored/other")
+      #expect(try await copy("status", "--porcelain").isEmpty)
+      let other = URL(filePath: workspace.path).appending(path: "ignored/other")
+      try fixture.write("agent", to: "b.txt", in: other)
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+      try fixture.write("two", to: "b.txt", in: other)
+      try await fixture.remove(workspace)
     }
   }
 

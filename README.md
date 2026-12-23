@@ -115,7 +115,8 @@ hanger workspace remove 5f6e --on "Mac Studio"
 - Files that Git ignores, such as `.env`, are not sent, nor are changes you hid with `skip-worktree`. Git LFS
   files arrive as pointers. Submodules and other repositories inside yours arrive empty.
 - Copies are in `~/Hanger/workspaces` and stay until you remove them. `remove` refuses while a session runs
-  there, or when there are changes, commits or stashes that were not pushed. Ignored files are deleted.
+  there, or when there are changes, commits or stashes that are on no remote branch. After a squash merge, use
+  `--force`. Ignored files are deleted.
 - The history the copies share stays in `hangerd`'s `repositories` directory, so that the next copy is quick to
   send.
 - Pass `--workspace 5f6e` to work in a copy again, for example with `--continue`. Pass `--no-copy` to use a

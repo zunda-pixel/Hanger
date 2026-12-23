@@ -16,7 +16,7 @@ struct WorkspaceError: Error, CustomStringConvertible {
   ) -> Self {
     Self(
       description: """
-        Workspace \(workspace.id) has \(work) in \(workspace.path). Save them elsewhere first, or use \
+        Workspace \(workspace.id) has \(work). It is at \(workspace.path). Save them elsewhere first, or use \
         --force to discard them.
         """)
   }
@@ -41,6 +41,7 @@ public actor WorkspaceManager {
   private struct Record: Codable {
     let workspace: Workspace
     let snapshot: String
+    let tree: String
   }
 
   private static let snapshotReference = "refs/hanger/snapshot"
@@ -160,7 +161,9 @@ public actor WorkspaceManager {
       try await git("reset", "--quiet", "--mixed", head)
       try FileManager.default.createDirectory(
         at: URL(filePath: workspace.directory), withIntermediateDirectories: true)
-      try save(records + [Record(workspace: workspace, snapshot: snapshot)])
+      try createScratch()
+      let tree = try await git.workingTree(scratch: paths.uploads)
+      try save(records + [Record(workspace: workspace, snapshot: snapshot, tree: tree)])
     } catch {
       await discard(workspace, in: mirror)
       throw error
@@ -211,26 +214,51 @@ public actor WorkspaceManager {
     }
   }
 
+  private func createScratch() throws {
+    try FileManager.default.createDirectory(at: paths.uploads, withIntermediateDirectories: true)
+  }
+
   private func unsavedWork(in record: Record) async throws -> String? {
     guard FileManager.default.fileExists(atPath: record.workspace.path) else { return nil }
-    let git = git.at(URL(filePath: record.workspace.path, directoryHint: .isDirectory))
-    let scratch = paths.uploads
-    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-
-    let saved = [
-      try await git("rev-parse", "--verify", "\(record.snapshot)^{tree}"),
-      try await git("rev-parse", "--verify", "\(record.snapshot)^^{tree}"),
-      try await git("rev-parse", "--verify", "HEAD^{tree}"),
+    try createScratch()
+    let root = git.at(
+      URL(filePath: record.workspace.path, directoryHint: .isDirectory).resolvingSymlinksInPath())
+    let rootPath = root.directory.path(percentEncoded: false)
+    let original = [
+      record.tree,
+      try await root("rev-parse", "--verify", "\(record.snapshot)^{tree}"),
+      try await root("rev-parse", "--verify", "\(record.snapshot)^^{tree}"),
     ]
-    guard let tree = try? await git.workingTree(scratch: scratch),
-      let staged = try? await git("write-tree"),
-      saved.contains(tree), saved.contains(staged)
-    else { return "uncommitted changes" }
-    if let commits = try await git.unpushedCommits(besides: [record.snapshot]) { return commits }
-
-    for path in try await git.nestedRepositories(in: tree) {
-      let nested = git.at(git.directory.appending(path: path, directoryHint: .isDirectory))
-      if let work = try await nested.unsavedWork() { return "\(work) in \(path)," }
+    var known = [record.snapshot]
+    var pending = [root.directory]
+    var visited: Set<String> = []
+    while let directory = pending.popLast()?.resolvingSymlinksInPath() {
+      let path = directory.path(percentEncoded: false)
+      guard visited.insert(path).inserted else { continue }
+      guard path.hasPrefix(rootPath) else { return "a worktree that depends on it at \(path)" }
+      let place = path == rootPath ? "" : " in \(path.dropFirst(rootPath.count))"
+      let git = root.at(directory)
+      guard let tree = try? await git.workingTree(scratch: paths.uploads, revealingHidden: true),
+        let staged = try? await git("write-tree"),
+        let committed = try? await git("rev-parse", "--verify", "HEAD^{tree}"),
+        Set([tree, staged]).isSubset(of: original + [committed])
+      else { return "uncommitted changes\(place)" }
+      known += try await git.gitlinks(in: tree).map(\.commit)
+      known += try await git.gitlinks(in: committed).map(\.commit)
+      if try await git.hasUnpushedCommits(besides: known) {
+        return "commits or stashes\(place) that are on no remote branch"
+      }
+      for module in try await git.submoduleStores() {
+        let store = git.at(module).setting([
+          "GIT_DIR": module.path(percentEncoded: false),
+          "GIT_WORK_TREE": module.path(percentEncoded: false),
+        ])
+        if try await store.hasUnpushedCommits(besides: known) {
+          return "commits or stashes in the submodule \(module.lastPathComponent) that are on no "
+            + "remote branch"
+        }
+      }
+      pending += try await git.nestedRepositories(in: tree) + git.linkedWorktrees()
     }
     return nil
   }
@@ -273,10 +301,11 @@ public actor WorkspaceManager {
     _ mirror: Mirror,
     for repository: Repository
   ) async throws {
-    guard !mirror.exists else { return }
-    try FileManager.default.createDirectory(at: mirror.url, withIntermediateDirectories: true)
-    try await mirror.git(
-      "init", "--quiet", "--bare", "--object-format=\(repository.objectFormat)")
+    if !mirror.exists {
+      try FileManager.default.createDirectory(at: mirror.url, withIntermediateDirectories: true)
+      try await mirror.git(
+        "init", "--quiet", "--bare", "--object-format=\(repository.objectFormat)")
+    }
     try await mirror.git("config", "gc.pruneExpire", "never")
   }
 
@@ -328,26 +357,27 @@ extension Repository {
 }
 
 extension Git {
-  fileprivate func unpushedCommits(besides known: [String]) async throws -> String? {
-    let exclusions = ["--not"] + known + ["--remotes"]
-    if try await !run(["rev-list", "--max-count=1", "HEAD", "--all"] + exclusions).isEmpty {
-      return "commits or stashes that were not pushed"
+  fileprivate func hasUnpushedCommits(besides known: [String]) async throws -> Bool {
+    var candidates: [String] = []
+    if try await succeeds("rev-parse", "--verify", "--quiet", "refs/stash") {
+      candidates += try await self("log", "--walk-reflogs", "--format=%H", "refs/stash", "--")
+        .split(separator: "\n").map(String.init)
     }
-    if try await !run(["rev-list", "--max-count=1", "--reflog"] + exclusions).isEmpty {
-      return "abandoned commits that were not pushed"
+    let moves = try await self("log", "--walk-reflogs", "--format=%gs", "HEAD", "--")
+    candidates += moves.split(separator: "\n").compactMap { move in
+      let words = move.split(separator: " ")
+      guard move.hasPrefix("checkout: moving from "), words.count > 3,
+        [40, 64].contains(words[3].utf8.count), words[3].allSatisfy(\.isHexDigit)
+      else { return nil }
+      return String(words[3])
     }
-    return nil
-  }
-
-  fileprivate func unsavedWork() async throws -> String? {
-    guard try await self("status", "--porcelain", "--ignore-submodules=none").isEmpty else {
-      return "uncommitted changes"
-    }
-    if let commits = try await unpushedCommits(besides: []) { return commits }
-    for path in try await nestedRepositories(in: "HEAD") {
-      let nested = at(directory.appending(path: path, directoryHint: .isDirectory))
-      if let work = try await nested.unsavedWork() { return work }
-    }
-    return nil
+    let present = Set(try await existingCommits(candidates + known))
+    var revisions = ["HEAD", "--branches"]
+    revisions += candidates.filter(present.contains)
+    revisions.append("--not")
+    revisions += known.filter(present.contains)
+    revisions.append("--remotes")
+    let input = revisions.map { $0 + "\n" }.joined()
+    return try await !self("rev-list", "--max-count=1", "--stdin", input: input).isEmpty
   }
 }

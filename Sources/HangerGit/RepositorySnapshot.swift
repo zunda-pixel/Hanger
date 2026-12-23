@@ -76,17 +76,13 @@ public struct RepositorySnapshot: Sendable {
       "GIT_AUTHOR_NAME": "Hanger", "GIT_AUTHOR_EMAIL": "hanger@localhost",
       "GIT_COMMITTER_NAME": "Hanger", "GIT_COMMITTER_EMAIL": "hanger@localhost",
     ])("commit-tree", tree, "-p", "HEAD", "-m", "Hanger snapshot \(UUID().uuidString)")
-    missingPaths = try await isolated.gitlinks(in: tree)
+    missingPaths = try await isolated.gitlinks(in: tree).map(\.path)
     self.scratch = scratch
     try await store("update-ref", Self.reference, commit)
   }
 
   public func bundle(excluding commits: [String]) async throws -> URL {
-    let known = try await store(
-      "cat-file", "--batch-check=%(objectname) %(objecttype)",
-      input: commits.map { $0 + "\n" }.joined())
-    let exclusions = known.split(separator: "\n").filter { $0.hasSuffix(" commit") }
-      .compactMap { $0.split(separator: " ").first.map { "^\($0)" } }
+    let exclusions = try await store.existingCommits(commits).map { "^\($0)" }
     let file = scratch.appending(path: "snapshot.bundle")
     try await store.run(
       ["bundle", "create", "--quiet", file.path(percentEncoded: false), Self.reference]
@@ -114,19 +110,74 @@ extension Git {
     try Data((objects + "\n").utf8).write(to: information.appending(path: "alternates"))
   }
 
-  public func nestedRepositories(in tree: String) async throws -> [String] {
-    try await gitlinks(in: tree).filter {
+  public func nestedRepositories(in tree: String) async throws -> [URL] {
+    try await gitlinks(in: tree).map {
+      directory.appending(path: $0.path, directoryHint: .isDirectory)
+    }.filter {
       FileManager.default.fileExists(
-        atPath: directory.appending(path: "\($0)/.git").path(percentEncoded: false))
+        atPath: $0.appending(path: ".git").path(percentEncoded: false))
     }
   }
 
-  func gitlinks(in tree: String) async throws -> [String] {
-    try await self("ls-tree", "-r", "-z", "--format=%(objectmode) %(path)", tree)
-      .split(separator: "\0").filter { $0.hasPrefix("160000 ") }.map { String($0.dropFirst(7)) }
+  public func linkedWorktrees() async throws -> [URL] {
+    try await self("worktree", "list", "--porcelain", "-z").split(separator: "\0")
+      .filter { $0.hasPrefix("worktree ") }.dropFirst()
+      .map { URL(filePath: String($0.dropFirst(9)), directoryHint: .isDirectory) }
+      .filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
   }
 
-  public func workingTree(scratch: URL) async throws -> String {
+  public func submoduleStores() async throws -> [URL] {
+    let common = try await self("rev-parse", "--path-format=absolute", "--git-common-dir")
+    let modules = URL(filePath: common, directoryHint: .isDirectory).appending(path: "modules")
+    guard let files = FileManager.default.enumerator(at: modules, includingPropertiesForKeys: nil)
+    else { return [] }
+    var stores: [URL] = []
+    while let file = files.nextObject() as? URL {
+      let objects = file.deletingLastPathComponent().appending(path: "objects")
+      if file.lastPathComponent == "HEAD",
+        FileManager.default.fileExists(atPath: objects.path(percentEncoded: false))
+      {
+        stores.append(file.deletingLastPathComponent())
+      }
+    }
+    return stores
+  }
+
+  private func revealHidden() async throws {
+    let hidden = try await self("ls-files", "-v", "-z").split(separator: "\0")
+      .filter { $0.first == "S" || $0.first?.isLowercase == true }
+      .map { String($0.dropFirst(2)) }
+      .filter {
+        FileManager.default.fileExists(
+          atPath: directory.appending(path: $0).path(percentEncoded: false))
+      }
+    guard !hidden.isEmpty else { return }
+    for flag in ["--no-assume-unchanged", "--no-skip-worktree"] {
+      try await self(
+        "update-index", flag, "-z", "--stdin", input: hidden.map { $0 + "\0" }.joined())
+    }
+  }
+
+  public func gitlinks(in tree: String) async throws -> [(path: String, commit: String)] {
+    try await self("ls-tree", "-r", "-z", tree).split(separator: "\0").compactMap { entry in
+      let parts = entry.split(separator: "\t", maxSplits: 1)
+      guard entry.hasPrefix("160000 "), parts.count == 2 else { return nil }
+      return (String(parts[1]), String(parts[0].split(separator: " ")[2]))
+    }
+  }
+
+  public func existingCommits(_ commits: some Collection<String>) async throws -> [String] {
+    try await self(
+      "cat-file", "--batch-check=%(objectname) %(objecttype)",
+      input: commits.map { $0 + "\n" }.joined()
+    ).split(separator: "\n").filter { $0.hasSuffix(" commit") }
+      .compactMap { $0.split(separator: " ").first.map(String.init) }
+  }
+
+  public func workingTree(
+    scratch: URL,
+    revealingHidden: Bool = false
+  ) async throws -> String {
     let index = scratch.appending(path: "index-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: index) }
     let current = try await self("rev-parse", "--path-format=absolute", "--git-path", "index")
@@ -134,6 +185,7 @@ extension Git {
       try FileManager.default.copyItem(at: URL(filePath: current), to: index)
     }
     let isolated = setting(["GIT_INDEX_FILE": index.path(percentEncoded: false)])
+    if revealingHidden { try await isolated.revealHidden() }
     try await isolated("-c", "core.safecrlf=false", "-c", "core.splitIndex=false", "add", "--all")
     return try await isolated("write-tree")
   }

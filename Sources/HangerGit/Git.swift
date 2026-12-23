@@ -11,7 +11,7 @@ public struct GitError: Error, CustomStringConvertible {
 }
 
 public struct Git: Sendable {
-  private static let outputLimit = 16 * 1024 * 1024
+  private static let outputLimit = 256 * 1024 * 1024
   private static let toolDirectories = ["/opt/homebrew/bin", "/usr/local/bin"]
 
   public let directory: URL
