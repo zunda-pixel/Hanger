@@ -5,7 +5,6 @@ struct AgentCommand: Equatable {
   var arguments: [String]
 }
 
-/// What Hanger needs to know to start one kind of agent.
 protocol AgentProvider: Sendable {
   var executable: String { get }
   func resumeArguments(_ resume: Resume) -> [String]
@@ -51,9 +50,6 @@ extension SessionRequest {
   }
 }
 
-/// Starts commands through the user's login shell.
-///
-/// launchd gives the daemon a bare `PATH`. The shell's startup files supply the one agents are on.
 struct LoginShell {
   let path: String
 
@@ -68,10 +64,10 @@ struct LoginShell {
   }
 
   static func environment(
-    from base: [String: String], sessionID: String
+    from base: [String: String],
+    sessionID: String
   ) -> [String: String] {
     var environment = base
-    // Set when the daemon itself was started by Claude Code. Sessions are not nested in that one.
     environment["CLAUDECODE"] = nil
     environment["TERM"] = "xterm-256color"
     environment["COLORTERM"] = "truecolor"

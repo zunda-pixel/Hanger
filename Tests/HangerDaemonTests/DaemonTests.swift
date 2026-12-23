@@ -1,6 +1,7 @@
 import Foundation
 import HangerClient
 import HangerCore
+import Synchronization
 import Testing
 
 @testable import HangerDaemon
@@ -46,13 +47,19 @@ import Testing
     _ = await task.result
   }
 
-  private func request(_ script: String, size: TerminalSize = .standard) -> SessionRequest {
+  private func request(
+    _ script: String,
+    size: TerminalSize = .standard
+  ) -> SessionRequest {
     SessionRequest(
       agent: .claude, workingDirectory: "/private/tmp", arguments: ["-c", script],
       executable: "/bin/sh", size: size)
   }
 
-  private func read(_ attached: AttachedSession, until marker: String) async throws -> String {
+  private func read(
+    _ attached: AttachedSession,
+    until marker: String
+  ) async throws -> String {
     var text = Data()
     while !String(decoding: text, as: UTF8.self).contains(marker) {
       guard case .output(let data) = try await attached.nextEvent() else {
@@ -179,6 +186,29 @@ import Testing
       _ = try await read(attached, until: "ready")
       let stopped = try await client.stopSession(session.id)
       #expect(stopped.state == .exited(code: 128 + SIGKILL))
+    }
+  }
+
+  @Test func shutdownKillsAnAgentThatIgnoresTheRequest() async throws {
+    let processID = Mutex<pid_t?>(nil)
+    try await withDaemon(gracePeriod: .milliseconds(200)) { client, _ in
+      let session = try await client.createSession(
+        request("trap '' HUP TERM; echo pid=$$.; while :; do sleep 0.05; done"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      let text = try await read(attached, until: ".")
+      let match = try #require(text.firstMatch(of: /pid=(\d+)\./))
+      processID.withLock { $0 = pid_t(match.1) }
+    }
+    let id = try #require(processID.withLock { $0 })
+    #expect(kill(id, 0) == -1 && errno == ESRCH)
+  }
+
+  @Test func worksInADirectoryReachedThroughASymbolicLink() async throws {
+    try await withDaemon { client, _ in
+      var linked = request("exit 0")
+      linked.workingDirectory = "/tmp"
+      let session = try await client.createSession(linked)
+      #expect(session.workingDirectory == "/tmp")
     }
   }
 

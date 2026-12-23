@@ -12,7 +12,11 @@ import Testing
     (.codex, .latest, ["codex", "resume", "--last"]),
     (.codex, .conversation("abc"), ["codex", "resume", "abc"]),
   ])
-  func buildsCommands(agent: AgentKind, resume: Resume?, expected: [String]) {
+  func buildsCommands(
+    agent: AgentKind,
+    resume: Resume?,
+    expected: [String]
+  ) {
     let request = SessionRequest(
       agent: agent, workingDirectory: "/", resume: resume, arguments: ["--model", "x y"])
     let command = request.agentCommand
@@ -25,7 +29,10 @@ import Testing
     (["SHELL": "/opt/homebrew/bin/fish"], "/bin/zsh"),
     ([:], "/bin/zsh"),
   ])
-  func usesAShellThatUnderstandsTheCommand(environment: [String: String], expected: String) {
+  func usesAShellThatUnderstandsTheCommand(
+    environment: [String: String],
+    expected: String
+  ) {
     #expect(LoginShell(environment: environment).path == expected)
   }
 }

@@ -5,11 +5,10 @@ import Foundation
 import HangerClient
 import HangerCore
 
-/// Connects the terminal `hanger` runs in to a session.
 enum Terminal {
   static var size: TerminalSize? {
     var window = winsize()
-    guard ioctl(STDOUT_FILENO, TIOCGWINSZ, &window) == 0, window.ws_col > 0, window.ws_row > 0
+    guard unsafe ioctl(STDOUT_FILENO, TIOCGWINSZ, &window) == 0, window.ws_col > 0, window.ws_row > 0
     else { return nil }
     return TerminalSize(columns: window.ws_col, rows: window.ws_row)
   }
@@ -31,15 +30,18 @@ enum Terminal {
     case disconnected
   }
 
-  static func attach(to id: UUID, client: DaemonClient) async throws {
+  static func attach(
+    to id: UUID,
+    client: DaemonClient
+  ) async throws {
     let attached = try await client.attach(to: id, size: size ?? .standard)
     defer { attached.detach() }
 
     var original = termios()
-    tcgetattr(STDIN_FILENO, &original)
+    unsafe tcgetattr(STDIN_FILENO, &original)
     var raw = original
-    cfmakeraw(&raw)
-    tcsetattr(STDIN_FILENO, TCSANOW, &raw)
+    unsafe cfmakeraw(&raw)
+    unsafe tcsetattr(STDIN_FILENO, TCSANOW, &raw)
 
     let result: Result<Outcome, any Error>
     do {
@@ -49,7 +51,7 @@ enum Terminal {
     }
 
     write(resetSequence)
-    tcsetattr(STDIN_FILENO, TCSADRAIN, &original)
+    unsafe tcsetattr(STDIN_FILENO, TCSADRAIN, &original)
 
     let shortID = SessionTable.shortID(attached.session)
     switch try result.get() {
@@ -96,14 +98,13 @@ enum Terminal {
     }
   }
 
-  /// Ends when the terminal goes away.
   private static func localEvents() -> AsyncStream<LocalEvent> {
     AsyncStream { continuation in
       let queue = DispatchQueue(label: "hanger.terminal")
       let input = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: queue)
       input.setEventHandler {
         var buffer = [UInt8](repeating: 0, count: 16 * 1024)
-        let count = read(STDIN_FILENO, &buffer, buffer.count)
+        let count = unsafe read(STDIN_FILENO, &buffer, buffer.count)
         if count > 0 {
           continuation.yield(.input(Data(buffer[..<count])))
         } else if count == 0 || errno != EINTR {
@@ -122,15 +123,15 @@ enum Terminal {
   }
 
   private static func write(_ data: Data) {
-    data.withUnsafeBytes { buffer in
+    unsafe data.withUnsafeBytes { buffer in
       var offset = 0
       while offset < buffer.count {
-        let count = Darwin.write(STDOUT_FILENO, buffer.baseAddress! + offset, buffer.count - offset)
+        let count = unsafe Darwin.write(STDOUT_FILENO, buffer.baseAddress! + offset, buffer.count - offset)
         if count > 0 {
           offset += count
         } else if errno == EAGAIN {
           var request = pollfd(fd: STDOUT_FILENO, events: Int16(POLLOUT), revents: 0)
-          poll(&request, 1, -1)
+          unsafe poll(&request, 1, -1)
         } else if errno != EINTR {
           return
         }
@@ -138,13 +139,12 @@ enum Terminal {
     }
   }
 
-  /// Undoes what a full-screen agent may have switched on, since it keeps running when we leave.
   private static let resetSequence = Data(
     [
-      "\u{1B}[?1047l",  // Main screen, without moving the cursor if already there.
-      "\u{1B}[?1000l\u{1B}[?1002l\u{1B}[?1003l\u{1B}[?1006l",  // Mouse reports.
-      "\u{1B}[?1004l\u{1B}[?2004l\u{1B}[?1l\u{1B}>",  // Focus, bracketed paste, keypad modes.
-      "\u{1B}[<u\u{1B}[>4m",  // Keyboard encodings.
-      "\u{1B}[r\u{1B}[0m\u{1B}[?25h",  // Scroll region, colours, visible cursor.
+      "\u{1B}[?1047l",
+      "\u{1B}[?1000l\u{1B}[?1002l\u{1B}[?1003l\u{1B}[?1006l",
+      "\u{1B}[?1004l\u{1B}[?2004l\u{1B}[?1l\u{1B}>",
+      "\u{1B}[<u\u{1B}[>4m",
+      "\u{1B}[r\u{1B}[0m\u{1B}[?25h",
     ].joined().utf8)
 }

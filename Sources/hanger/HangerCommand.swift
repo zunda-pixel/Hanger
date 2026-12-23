@@ -1,5 +1,5 @@
-import ArgumentParser
-import HangerCore
+public import ArgumentParser
+public import HangerCore
 
 @main
 struct HangerCommand: AsyncParsableCommand {

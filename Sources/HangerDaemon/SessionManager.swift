@@ -1,5 +1,5 @@
-import Foundation
-import HangerCore
+public import Foundation
+public import HangerCore
 
 struct SessionError: Error, CustomStringConvertible {
   let description: String
@@ -11,7 +11,6 @@ struct SessionError: Error, CustomStringConvertible {
   static let shuttingDown = Self(description: "hangerd is shutting down.")
 }
 
-/// Starts agents and keeps them running whether or not anyone is attached.
 public actor SessionManager {
   enum Output: Sendable, Equatable {
     case bytes(Data)
@@ -55,7 +54,7 @@ public actor SessionManager {
     guard !isShuttingDown else { throw SessionError.shuttingDown }
     var isDirectory: ObjCBool = false
     guard
-      FileManager.default.fileExists(
+      unsafe FileManager.default.fileExists(
         atPath: request.workingDirectory, isDirectory: &isDirectory), isDirectory.boolValue
     else { throw SessionError.notADirectory(request.workingDirectory) }
 
@@ -72,7 +71,6 @@ public actor SessionManager {
     return session
   }
 
-  /// Asks the agent to quit, and kills it if it is still there after the grace period.
   func stop(_ id: UUID) async throws -> Session {
     guard let entry = entries[id] else { throw SessionError.notFound(id) }
     guard entry.session.state.isAlive else { return entry.session }
@@ -98,8 +96,10 @@ public actor SessionManager {
     }
   }
 
-  /// Delivers earlier output first, then everything new, with nothing lost in between.
-  func attach(_ id: UUID, size: TerminalSize?) throws -> Attachment {
+  func attach(
+    _ id: UUID,
+    size: TerminalSize?
+  ) throws -> Attachment {
     guard var entry = entries[id] else { throw SessionError.notFound(id) }
     let (output, continuation) = AsyncStream.makeStream(
       of: Output.self, bufferingPolicy: .bufferingOldest(Self.maximumPendingChunks))
@@ -122,15 +122,24 @@ public actor SessionManager {
     entries[attachment.session.id]?.subscribers.removeValue(forKey: attachment.id)?.finish()
   }
 
-  func write(_ data: Data, to id: UUID) {
+  func write(
+    _ data: Data,
+    to id: UUID
+  ) {
     entries[id]?.process.write(data)
   }
 
-  func resize(_ id: UUID, to size: TerminalSize) {
+  func resize(
+    _ id: UUID,
+    to size: TerminalSize
+  ) {
     entries[id]?.process.resize(size)
   }
 
-  private func consume(_ events: AsyncStream<PTYProcess.Event>, for id: UUID) async {
+  private func consume(
+    _ events: AsyncStream<PTYProcess.Event>,
+    for id: UUID
+  ) async {
     for await event in events {
       switch event {
       case .output(let data):
@@ -146,11 +155,13 @@ public actor SessionManager {
     }
   }
 
-  private func broadcast(_ output: Output, to id: UUID) {
+  private func broadcast(
+    _ output: Output,
+    to id: UUID
+  ) {
     guard let subscribers = entries[id]?.subscribers else { return }
     for (subscriber, continuation) in subscribers {
       if case .dropped = continuation.yield(output) {
-        // Skipping output would garble the screen. A client this far behind has to attach again.
         continuation.finish()
         entries[id]?.subscribers[subscriber] = nil
       }

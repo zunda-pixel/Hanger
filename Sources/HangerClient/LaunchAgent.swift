@@ -1,12 +1,11 @@
 import Darwin
-import Foundation
-import HangerCore
+public import Foundation
+public import HangerCore
 
 public struct LaunchAgentError: Error, CustomStringConvertible {
   public let description: String
 }
 
-/// Registers `hangerd` with launchd, so that it starts at login and restarts after a crash.
 public struct LaunchAgent: Sendable {
   public static let label = "com.github.zunda-pixel.hangerd"
 
@@ -36,14 +35,12 @@ public struct LaunchAgent: Sendable {
         "EnvironmentVariables": [HangerPaths.homeVariable: root],
         "RunAtLoad": true,
         "KeepAlive": ["SuccessfulExit": false],
-        // Without this, launchd throttles the CPU and disk use of every agent under the daemon.
         "ProcessType": "Interactive",
         "StandardOutPath": log,
         "StandardErrorPath": log,
       ] as [String: Any], format: .xml, options: 0)
   }
 
-  /// Replaces a running daemon, which ends its sessions.
   public func install() async throws {
     let path = executable.path(percentEncoded: false)
     guard FileManager.default.isExecutableFile(atPath: path) else {
@@ -79,7 +76,6 @@ public struct LaunchAgent: Sendable {
   private func unload() async throws {
     guard try await launchctl("print", Self.service).status == 0 else { return }
     _ = try await launchctl("bootout", Self.service)
-    // bootout can return before the daemon has ended its sessions, and bootstrap fails until then.
     for _ in 0..<100 {
       if try await launchctl("print", Self.service).status != 0 { return }
       try await Task.sleep(for: .milliseconds(100))

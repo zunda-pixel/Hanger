@@ -1,33 +1,31 @@
 import Darwin
 import Foundation
-import HangerCore
+public import HangerCore
 import Network
 
 public struct DaemonStartError: Error, CustomStringConvertible {
   public let description: String
 }
 
-/// Serves the clients on this Mac over a Unix socket.
-///
-/// Whoever can connect can run commands as this user, so the socket lives in a private directory.
 public final class DaemonServer: Sendable {
   private let paths: HangerPaths
   private let manager: SessionManager
 
-  public init(paths: HangerPaths, manager: SessionManager) {
+  public init(
+    paths: HangerPaths,
+    manager: SessionManager
+  ) {
     self.paths = paths
     self.manager = manager
   }
 
-  /// Runs until the surrounding task is cancelled, then stops every session.
   public func run(onReady: @escaping @Sendable () -> Void = {}) async throws {
     try preparePrivateDirectory()
     let lock = try acquireLock()
     defer { close(lock) }
-    // Holding the lock means no daemon is behind this socket. It was left by one that crashed.
     let socketPath = paths.socket.path(percentEncoded: false)
-    unlink(socketPath)
-    defer { unlink(socketPath) }
+    unsafe unlink(socketPath)
+    defer { unsafe unlink(socketPath) }
 
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .unix(path: socketPath)
@@ -37,7 +35,7 @@ public final class DaemonServer: Sendable {
       listener.stateUpdateHandler = { state in
         switch state {
         case .ready:
-          chmod(socketPath, 0o600)
+          unsafe chmod(socketPath, 0o600)
           onReady()
         case .waiting(let error), .failed(let error): continuation.finish(throwing: error)
         case .cancelled: continuation.finish()
@@ -60,7 +58,7 @@ public final class DaemonServer: Sendable {
     } catch {
       result = .failure(error)
     }
-    await manager.stopAll()
+    await Task { await manager.stopAll() }.value
     try result.get()
   }
 
@@ -73,7 +71,7 @@ public final class DaemonServer: Sendable {
     try FileManager.default.createDirectory(
       at: paths.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     var info = stat()
-    guard stat(path, &info) == 0 else { throw POSIXFailure(operation: "stat \(path)", code: errno) }
+    guard unsafe stat(path, &info) == 0 else { throw POSIXFailure(operation: "stat \(path)", code: errno) }
     guard info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
       throw DaemonStartError(
         description: "\(path) must belong to you and be closed to others. Run: chmod 700 '\(path)'")
@@ -82,7 +80,7 @@ public final class DaemonServer: Sendable {
 
   private func acquireLock() throws -> Int32 {
     let path = paths.root.appending(path: "hangerd.lock").path(percentEncoded: false)
-    let descriptor = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    let descriptor = unsafe open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else { throw POSIXFailure(operation: "open \(path)", code: errno) }
     guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
       close(descriptor)
@@ -102,11 +100,13 @@ public final class DaemonServer: Sendable {
         try await connection.send(Response.failure(message: "\(error)"))
       }
     } catch {
-      // The client went away. There is nobody left to tell.
     }
   }
 
-  private func respond(to request: Request, on connection: FrameConnection) async throws {
+  private func respond(
+    to request: Request,
+    on connection: FrameConnection
+  ) async throws {
     switch request {
     case .status:
       let status = DaemonStatus(version: HangerVersion.current, processID: getpid())
@@ -125,7 +125,8 @@ public final class DaemonServer: Sendable {
   }
 
   private func relay(
-    _ attachment: SessionManager.Attachment, on connection: FrameConnection
+    _ attachment: SessionManager.Attachment,
+    on connection: FrameConnection
   ) async throws {
     let id = attachment.session.id
     try await connection.send(Response.session(attachment.session))
@@ -150,7 +151,6 @@ public final class DaemonServer: Sendable {
           }
         }
       }
-      // Either the session ended or the client left. The other half has nothing more to do.
       defer { group.cancelAll() }
       try await group.next()
     }

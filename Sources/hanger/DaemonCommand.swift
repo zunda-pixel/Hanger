@@ -62,7 +62,10 @@ private struct LaunchTimeout: Error, CustomStringConvertible {
   let description: String
 }
 
-private func requireNoSessions(_ client: DaemonClient, force: Bool) async throws {
+private func requireNoSessions(
+  _ client: DaemonClient,
+  force: Bool
+) async throws {
   guard !force else { return }
   let sessions: [Session]
   do {
@@ -77,7 +80,6 @@ private func requireNoSessions(_ client: DaemonClient, force: Bool) async throws
 }
 
 extension LaunchAgent {
-  /// `hangerd` is installed next to `hanger`.
   fileprivate static func current() throws -> LaunchAgent {
     guard let executable = Bundle.main.executableURL else {
       throw ValidationError("Cannot tell where hanger is installed.")

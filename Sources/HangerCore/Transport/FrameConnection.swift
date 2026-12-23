@@ -1,8 +1,7 @@
 import Foundation
-import Network
+public import Network
 import Synchronization
 
-/// Sends and receives ``Frame`` values over a Network framework connection.
 public final class FrameConnection: Sendable {
   private let connection: NWConnection
 
@@ -10,7 +9,6 @@ public final class FrameConnection: Sendable {
     self.connection = connection
   }
 
-  /// Waits until the connection is usable. An unreachable endpoint throws instead of being retried.
   public func start() async throws {
     let resumed = Mutex(false)
     try await withTaskCancellationHandler {
@@ -52,7 +50,6 @@ public final class FrameConnection: Sendable {
     try await send(.message(JSONEncoder().encode(message)))
   }
 
-  /// Returns `nil` once the other side has closed the connection.
   public func receive() async throws -> Frame? {
     guard let header = try await read(count: Frame.headerLength) else { return nil }
     let parsed = try Frame.Header(header)

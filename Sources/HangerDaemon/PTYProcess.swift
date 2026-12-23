@@ -7,14 +7,12 @@ struct POSIXFailure: Error, CustomStringConvertible {
   let operation: String
   let code: Int32
 
-  var description: String { "\(operation): \(String(cString: strerror(code)))" }
+  var description: String { "\(operation): \(unsafe String(cString: strerror(code)))" }
 }
 
-/// A child process with its own pseudo-terminal, leading its own session.
 final class PTYProcess: Sendable {
   enum Event: Sendable, Equatable {
     case output(Data)
-    /// Always the last event. A process killed by a signal reports 128 plus the signal number.
     case exited(code: Int32)
   }
 
@@ -24,7 +22,6 @@ final class PTYProcess: Sendable {
   private let master: Int32
   private let hasExited = Mutex(false)
   private let isClosed = Mutex(false)
-  // Writes block while the child is not reading, so they must not share a queue with reads.
   private let writeQueue = DispatchQueue(label: "hanger.pty.write")
 
   init(
@@ -35,7 +32,6 @@ final class PTYProcess: Sendable {
     size: TerminalSize
   ) throws {
     let (master, slave, slavePath) = try Self.openTerminal(size: size)
-    // Kept open until the child has its own copy, or the size would be lost.
     defer { close(slave) }
     do {
       processID = try Self.spawn(
@@ -55,10 +51,10 @@ final class PTYProcess: Sendable {
   func write(_ data: Data) {
     writeQueue.async { [self] in
       guard !isClosed.withLock({ $0 }) else { return }
-      data.withUnsafeBytes { buffer in
+      unsafe data.withUnsafeBytes { buffer in
         var offset = 0
         while offset < buffer.count {
-          let count = Darwin.write(master, buffer.baseAddress! + offset, buffer.count - offset)
+          let count = unsafe Darwin.write(master, buffer.baseAddress! + offset, buffer.count - offset)
           if count > 0 {
             offset += count
           } else if errno != EINTR {
@@ -73,11 +69,10 @@ final class PTYProcess: Sendable {
     isClosed.withLock { closed in
       guard !closed else { return }
       var window = winsize(ws_row: size.rows, ws_col: size.columns, ws_xpixel: 0, ws_ypixel: 0)
-      _ = ioctl(master, TIOCSWINSZ, &window)
+      _ = unsafe ioctl(master, TIOCSWINSZ, &window)
     }
   }
 
-  /// Signals the process group. Does nothing once the process is gone, so a reused ID is never hit.
   func signal(_ signal: Int32) {
     hasExited.withLock { exited in
       if !exited { killpg(processID, signal) }
@@ -100,7 +95,6 @@ final class PTYProcess: Sendable {
     let thread = Thread { [self] in
       let code = waitForExit()
       readQueue.async { [self] in
-        // Background children can keep the terminal open, so stop when it runs dry, not at its end.
         while Self.isReadable(master), let data = Self.read(master) {
           continuation.yield(.output(data))
         }
@@ -120,13 +114,12 @@ final class PTYProcess: Sendable {
   }
 
   private func waitForExit() -> Int32 {
-    // Leave the process unreaped until the lock is held, so `signal` cannot race with ID reuse.
-    var info = siginfo_t()
-    while waitid(P_PID, id_t(processID), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+    var info = unsafe siginfo_t()
+    while unsafe waitid(P_PID, id_t(processID), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
     return hasExited.withLock { exited in
       exited = true
       var status: Int32 = 0
-      while waitpid(processID, &status, 0) == -1, errno == EINTR {}
+      while unsafe waitpid(processID, &status, 0) == -1, errno == EINTR {}
       let signal = status & 0x7f
       return signal == 0 ? (status >> 8) & 0xff : 128 + signal
     }
@@ -135,7 +128,7 @@ final class PTYProcess: Sendable {
   private static func read(_ descriptor: Int32) -> Data? {
     var buffer = [UInt8](repeating: 0, count: 64 * 1024)
     while true {
-      let count = Darwin.read(descriptor, &buffer, buffer.count)
+      let count = unsafe Darwin.read(descriptor, &buffer, buffer.count)
       if count > 0 { return Data(buffer[..<count]) }
       if count == 0 || errno != EINTR { return nil }
     }
@@ -143,7 +136,7 @@ final class PTYProcess: Sendable {
 
   private static func isReadable(_ descriptor: Int32) -> Bool {
     var request = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-    return poll(&request, 1, 0) > 0 && request.revents & Int16(POLLIN) != 0
+    return unsafe poll(&request, 1, 0) > 0 && request.revents & Int16(POLLIN) != 0
   }
 
   private static func openTerminal(
@@ -153,61 +146,62 @@ final class PTYProcess: Sendable {
     guard master >= 0 else { throw POSIXFailure(operation: "posix_openpt", code: errno) }
     var name = [CChar](repeating: 0, count: 128)
     guard fcntl(master, F_SETFD, FD_CLOEXEC) == 0, grantpt(master) == 0, unlockpt(master) == 0,
-      ptsname_r(master, &name, name.count) == 0
+      unsafe ptsname_r(master, &name, name.count) == 0
     else {
       let code = errno
       close(master)
       throw POSIXFailure(operation: "pseudo-terminal setup", code: code)
     }
-    let path = name.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-    let slave = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC)
+    let path = String(decoding: name.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+    let slave = unsafe open(path, O_RDWR | O_NOCTTY | O_CLOEXEC)
     guard slave >= 0 else {
       let code = errno
       close(master)
       throw POSIXFailure(operation: "open \(path)", code: code)
     }
     var window = winsize(ws_row: size.rows, ws_col: size.columns, ws_xpixel: 0, ws_ypixel: 0)
-    _ = ioctl(slave, TIOCSWINSZ, &window)
+    _ = unsafe ioctl(slave, TIOCSWINSZ, &window)
     return (master, slave, path)
   }
 
   private static func spawn(
-    executable: String, arguments: [String], environment: [String: String],
-    workingDirectory: String, terminal: String
+    executable: String,
+    arguments: [String],
+    environment: [String: String],
+    workingDirectory: String,
+    terminal: String
   ) throws -> pid_t {
     var attributes: posix_spawnattr_t?
-    posix_spawnattr_init(&attributes)
-    defer { posix_spawnattr_destroy(&attributes) }
-    // The daemon ignores some signals. The child must start with the defaults.
+    unsafe posix_spawnattr_init(&attributes)
+    defer { unsafe posix_spawnattr_destroy(&attributes) }
     var allSignals = sigset_t()
-    sigfillset(&allSignals)
+    unsafe sigfillset(&allSignals)
     var noSignals = sigset_t()
-    sigemptyset(&noSignals)
-    posix_spawnattr_setsigdefault(&attributes, &allSignals)
-    posix_spawnattr_setsigmask(&attributes, &noSignals)
-    posix_spawnattr_setflags(
+    unsafe sigemptyset(&noSignals)
+    unsafe posix_spawnattr_setsigdefault(&attributes, &allSignals)
+    unsafe posix_spawnattr_setsigmask(&attributes, &noSignals)
+    unsafe posix_spawnattr_setflags(
       &attributes,
       Int16(
         POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF
           | POSIX_SPAWN_SETSIGMASK))
 
     var actions: posix_spawn_file_actions_t?
-    posix_spawn_file_actions_init(&actions)
-    defer { posix_spawn_file_actions_destroy(&actions) }
-    // Opened by a session leader without O_NOCTTY, this becomes the controlling terminal.
-    posix_spawn_file_actions_addopen(&actions, 0, terminal, O_RDWR, 0)
-    posix_spawn_file_actions_adddup2(&actions, 0, 1)
-    posix_spawn_file_actions_adddup2(&actions, 0, 2)
-    posix_spawn_file_actions_addchdir(&actions, workingDirectory)
+    unsafe posix_spawn_file_actions_init(&actions)
+    defer { unsafe posix_spawn_file_actions_destroy(&actions) }
+    unsafe posix_spawn_file_actions_addopen(&actions, 0, terminal, O_RDWR, 0)
+    unsafe posix_spawn_file_actions_adddup2(&actions, 0, 1)
+    unsafe posix_spawn_file_actions_adddup2(&actions, 0, 2)
+    unsafe posix_spawn_file_actions_addchdir(&actions, workingDirectory)
 
-    var argv = ([executable] + arguments).map { strdup($0) } + [nil]
-    var envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    var argv = unsafe ([executable] + arguments).map { unsafe strdup($0) } + [nil]
+    var envp = unsafe environment.map { unsafe strdup("\($0.key)=\($0.value)") } + [nil]
     defer {
-      argv.forEach { free($0) }
-      envp.forEach { free($0) }
+      unsafe argv.forEach { unsafe free($0) }
+      unsafe envp.forEach { unsafe free($0) }
     }
     var processID: pid_t = 0
-    let code = posix_spawn(&processID, executable, &actions, &attributes, &argv, &envp)
+    let code = unsafe posix_spawn(&processID, executable, &actions, &attributes, &argv, &envp)
     guard code == 0 else { throw POSIXFailure(operation: "start \(executable)", code: code) }
     return processID
   }

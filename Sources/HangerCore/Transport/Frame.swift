@@ -1,12 +1,7 @@
-import Foundation
+public import Foundation
 
-/// The unit exchanged between Hanger processes.
-///
-/// On the wire: one kind byte, a big-endian `UInt32` payload length, then the payload.
 public enum Frame: Sendable, Equatable {
-  /// A JSON-encoded ``Request`` or ``Response``.
   case message(Data)
-  /// Raw terminal bytes.
   case bytes(Data)
 
   static let headerLength = 5
@@ -28,7 +23,7 @@ public enum Frame: Sendable, Equatable {
       }
     var data = Data(capacity: Self.headerLength + payload.count)
     data.append(kind)
-    withUnsafeBytes(of: UInt32(payload.count).bigEndian) { data.append(contentsOf: $0) }
+    for shift in [24, 16, 8, 0] { data.append(UInt8(truncatingIfNeeded: payload.count >> shift)) }
     data.append(payload)
     return data
   }

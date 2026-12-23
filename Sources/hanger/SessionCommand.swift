@@ -140,7 +140,10 @@ enum SessionTable {
     }.joined(separator: "\n")
   }
 
-  static func find(_ prefix: String, in sessions: [Session]) throws -> Session {
+  static func find(
+    _ prefix: String,
+    in sessions: [Session]
+  ) throws -> Session {
     let matches = sessions.filter {
       !prefix.isEmpty && $0.id.uuidString.lowercased().hasPrefix(prefix.lowercased())
     }

@@ -32,7 +32,6 @@ struct HangerdCommand: AsyncParsableCommand {
     do {
       try await task.value
     } catch is CancellationError {
-      // Asked to quit.
     }
   }
 }

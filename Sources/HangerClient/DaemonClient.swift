@@ -1,5 +1,5 @@
-import Foundation
-import HangerCore
+public import Foundation
+public import HangerCore
 import Network
 
 public enum DaemonClientError: Error, Equatable, CustomStringConvertible {
@@ -15,7 +15,6 @@ public enum DaemonClientError: Error, Equatable, CustomStringConvertible {
   }
 }
 
-/// Talks to the daemon on this Mac. Shared by the CLI, the MCP server and the app.
 public struct DaemonClient: Sendable {
   public let paths: HangerPaths
 
@@ -45,7 +44,10 @@ public struct DaemonClient: Sendable {
     return sessions
   }
 
-  public func attach(to id: UUID, size: TerminalSize) async throws -> AttachedSession {
+  public func attach(
+    to id: UUID,
+    size: TerminalSize
+  ) async throws -> AttachedSession {
     let connection = try await connect()
     guard
       case .session(let session) = try await exchange(.attach(id: id, size: size), on: connection)
@@ -78,7 +80,10 @@ public struct DaemonClient: Sendable {
     return connection
   }
 
-  private func exchange(_ request: Request, on connection: FrameConnection) async throws -> Response {
+  private func exchange(
+    _ request: Request,
+    on connection: FrameConnection
+  ) async throws -> Response {
     try await connection.send(request)
     let response = try await connection.receive(Response.self)
     if case .failure(let message) = response { throw DaemonClientError.rejected(message) }
@@ -86,7 +91,6 @@ public struct DaemonClient: Sendable {
   }
 }
 
-/// A live view of one session. Closing it leaves the session running.
 public struct AttachedSession: Sendable {
   public enum Event: Sendable, Equatable {
     case output(Data)
@@ -104,7 +108,6 @@ public struct AttachedSession: Sendable {
     try await connection.send(AttachControl.resize(size))
   }
 
-  /// Returns `nil` if the daemon closed the connection before the session ended.
   public func nextEvent() async throws -> Event? {
     switch try await connection.receive() {
     case .bytes(let data):
