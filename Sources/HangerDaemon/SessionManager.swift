@@ -54,6 +54,10 @@ public actor SessionManager {
     onSessionEnd = handler
   }
 
+  var processIDs: [UUID: pid_t] {
+    entries.filter { $0.value.session.state.isAlive }.mapValues(\.process.processID)
+  }
+
   func isAlive(_ id: UUID) -> Bool {
     entries[id]?.session.state.isAlive ?? false
   }

@@ -95,6 +95,7 @@ Once Macs are paired, start sessions on either of them and use them from both:
 hanger session new --on "Mac Studio" --agent claude --repo ~/src/my-app
 hanger session list                         # sessions on every paired Mac
 hanger session attach 1a2b                  # wherever it runs
+hanger host status                          # how busy each Mac and session is
 ```
 
 - A session keeps running on its Mac when the connection drops. Attach again to continue.

@@ -7,7 +7,7 @@ struct HostCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "host",
     abstract: "Pair this Mac with your other Macs.",
-    subcommands: [List.self, Nearby.self, Invite.self, Pair.self, Remove.self]
+    subcommands: [List.self, Status.self, Nearby.self, Invite.self, Pair.self, Remove.self]
   )
 
   struct List: AsyncParsableCommand {
@@ -16,6 +16,18 @@ struct HostCommand: AsyncParsableCommand {
     func run() async throws {
       let hosts = try await DaemonClient().hosts()
       print(hosts.isEmpty ? "No paired Macs." : HostTable.render(hosts))
+    }
+  }
+
+  struct Status: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Show how busy this Mac and the paired ones are.")
+
+    func run() async throws {
+      let hosts = try await DaemonClient().resourcesEverywhere()
+      print(ResourceTable.render(hosts))
+      let sessions = ResourceTable.renderSessions(hosts)
+      if !sessions.isEmpty { print("\n\(sessions)") }
     }
   }
 

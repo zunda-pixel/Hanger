@@ -150,6 +150,13 @@ public struct DaemonClient: Sendable {
     }
   }
 
+  public func resourcesEverywhere() async throws -> [HostResources] {
+    guard case .hostResources(let hosts) = try await request(.measureResourcesEverywhere) else {
+      throw TransportError.unexpectedFrame
+    }
+    return hosts
+  }
+
   public func hosts() async throws -> [HostStatus] {
     guard case .hosts(let hosts) = try await request(.listHosts) else {
       throw TransportError.unexpectedFrame

@@ -73,6 +73,8 @@ public indirect enum Request: Codable, Sendable, Equatable {
   case createWorkspace(WorkspaceRequest)
   case listWorkspaces
   case removeWorkspace(id: String, force: Bool)
+  case measureResources
+  case measureResourcesEverywhere
   case listHosts
   case listPairedHosts
   case listNearbyHosts
@@ -102,6 +104,8 @@ public enum Response: Codable, Sendable, Equatable {
   case commits([String])
   case workspace(Workspace)
   case workspaces([WorkspaceStatus])
+  case resources(ResourceSnapshot)
+  case hostResources([HostResources])
   case hosts([HostStatus])
   case pairedHosts([PairedHost])
   case nearbyHosts([NearbyHost])

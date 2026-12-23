@@ -13,6 +13,7 @@ public final class DaemonServer: Sendable {
   private let simulators: SimulatorPool
   private let peers: PeerService
   private let workspaces: WorkspaceManager
+  private let monitor = ResourceMonitor()
 
   public init(
     paths: HangerPaths,
@@ -127,7 +128,7 @@ public final class DaemonServer: Sendable {
   ) async throws {
     switch request {
     case .createSession, .listSessions, .stopSession, .attach, .listCommits, .createWorkspace,
-      .listWorkspaces, .removeWorkspace:
+      .listWorkspaces, .removeWorkspace, .measureResources:
       try await handle(request, on: connection)
     default:
       try await connection.send(
@@ -201,6 +202,12 @@ public final class DaemonServer: Sendable {
         await self.activeDirectories().contains(where: $0.contains)
       }
       try await connection.send(Response.workspace(removed))
+    case .measureResources:
+      try await connection.send(Response.resources(resources()))
+    case .measureResourcesEverywhere:
+      async let remote = peers.resources()
+      let local = HostResources(host: nil, resources: try await resources())
+      try await connection.send(Response.hostResources([local] + remote))
     case .listHosts:
       try await connection.send(Response.hosts(peers.hosts()))
     case .listNearbyHosts:
@@ -216,6 +223,10 @@ public final class DaemonServer: Sendable {
       try? await relay(attachment, on: connection)
       await manager.detach(attachment)
     }
+  }
+
+  private func resources() async throws -> ResourceSnapshot {
+    try await monitor.snapshot(sessions: manager.processIDs, volume: paths.root)
   }
 
   private func activeDirectories() async -> [String] {
