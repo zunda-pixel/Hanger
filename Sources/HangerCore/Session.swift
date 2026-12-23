@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 
 public enum AgentKind: String, Codable, Sendable, CaseIterable {
   case claude
@@ -15,7 +15,6 @@ public enum SessionState: Codable, Sendable, Equatable {
   }
 }
 
-/// One agent CLI process owned by a daemon.
 public struct Session: Codable, Sendable, Identifiable, Equatable {
   public let id: UUID
   public let agent: AgentKind
