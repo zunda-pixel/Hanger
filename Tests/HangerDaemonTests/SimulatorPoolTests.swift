@@ -214,6 +214,21 @@ actor FakeSimulators: SimulatorControl {
     #expect(try await pool.overview().simulators.first?.availability == .lent(to: holder))
   }
 
+  @Test func givingUpEveryRequestStopsTheBoot() async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    await control.setBootTime(.seconds(30))
+    let pool = pool(control)
+    let holder = SimulatorHolder.session(UUID())
+    let takes = (0..<2).map { _ in Task { try await pool.take(self.request(nil, holder)) } }
+    try await eventually { await !control.booting.isEmpty }
+    try await Task.sleep(for: .milliseconds(50))
+    takes.forEach { $0.cancel() }
+    let start = ContinuousClock.now
+    for take in takes { _ = await take.result }
+    #expect(ContinuousClock.now - start < .seconds(5))
+    #expect(try await pool.overview().simulators.first?.availability == .free)
+  }
+
   @Test func theNextHolderWaitsForABootAlreadyUnderWay() async throws {
     let control = FakeSimulators([(id: "A", type: "Phone")])
     await control.setBootTime(.milliseconds(100))

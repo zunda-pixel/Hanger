@@ -32,6 +32,7 @@ public actor SimulatorPool {
   private struct Grant {
     let device: SimulatorDevice
     let leaseID: UUID
+    let takeID: UUID
   }
 
   private struct Waiter {
@@ -43,7 +44,7 @@ public actor SimulatorPool {
   private struct Lease {
     let id = UUID()
     let holder: SimulatorHolder
-    var pendingTakes = 1
+    var pendingTakes: Set<UUID>
     var isConfirmed = false
   }
 
@@ -120,7 +121,7 @@ public actor SimulatorPool {
       try await withTaskCancellationHandler {
         try await boot.value
       } onCancel: {
-        Task { await self.cancelBootIfUnneeded(grant) }
+        Task { await self.giveUp(grant) }
       }
       try Task.checkCancellation()
     } catch {
@@ -221,24 +222,25 @@ public actor SimulatorPool {
       return
     }
     for waiter in waiters {
-      guard let result = grant(waiter.request, from: devices) else { continue }
+      guard let result = grant(waiter, from: devices) else { continue }
       waiters.removeAll { $0.id == waiter.id }
       waiter.continuation.resume(with: result)
     }
   }
 
   private func grant(
-    _ request: SimulatorRequest,
+    _ waiter: Waiter,
     from devices: [SimulatorDevice]
   ) -> Result<Grant, any Error>? {
+    let request = waiter.request
     if let held = devices.first(where: { leases[$0.id]?.holder == request.holder }),
       let lease = leases[held.id]
     {
       guard held.matches(request.device) else {
         return .failure(SimulatorPoolError.alreadyHolding(held))
       }
-      leases[held.id]?.pendingTakes += 1
-      return .success(Grant(device: held, leaseID: lease.id))
+      leases[held.id]?.pendingTakes.insert(waiter.id)
+      return .success(Grant(device: held, leaseID: lease.id, takeID: waiter.id))
     }
     let candidates = devices.filter {
       request.device == nil ? $0.runtime.hasPrefix("iOS") : $0.matches(request.device)
@@ -248,11 +250,11 @@ public actor SimulatorPool {
     }
     let free = candidates.filter { availability(of: $0) == .free && shutdowns[$0.id] == nil }
     guard let device = free.first(where: \.isBooted) ?? free.first else { return nil }
-    let lease = Lease(holder: request.holder)
+    let lease = Lease(holder: request.holder, pendingTakes: [waiter.id])
     leases[device.id] = lease
     bootedHere.insert(device.id)
     idleTimers.removeValue(forKey: device.id)?.cancel()
-    return .success(Grant(device: device, leaseID: lease.id))
+    return .success(Grant(device: device, leaseID: lease.id, takeID: waiter.id))
   }
 
   private func finishTake(
@@ -260,11 +262,12 @@ public actor SimulatorPool {
     succeeded: Bool
   ) {
     let id = grant.device.id
-    guard var lease = leases[id], lease.id == grant.leaseID else { return }
-    lease.pendingTakes -= 1
+    guard var lease = leases[id], lease.id == grant.leaseID,
+      lease.pendingTakes.remove(grant.takeID) != nil
+    else { return }
     if succeeded { lease.isConfirmed = true }
     leases[id] = lease
-    if lease.pendingTakes == 0, !lease.isConfirmed { endLease(id) }
+    if lease.pendingTakes.isEmpty, !lease.isConfirmed { endLease(id) }
   }
 
   private func boot(_ id: String) -> Task<Void, any Error> {
@@ -279,10 +282,12 @@ public actor SimulatorPool {
     return boot.task
   }
 
-  private func cancelBootIfUnneeded(_ grant: Grant) {
+  private func giveUp(_ grant: Grant) {
     let id = grant.device.id
-    guard let lease = leases[id], lease.id == grant.leaseID, lease.pendingTakes == 1 else { return }
-    boots.removeValue(forKey: id)?.task.cancel()
+    if let lease = leases[id], lease.id == grant.leaseID, lease.pendingTakes == [grant.takeID] {
+      boots.removeValue(forKey: id)?.task.cancel()
+    }
+    finishTake(grant, succeeded: false)
   }
 
   private func updatePoller() {
