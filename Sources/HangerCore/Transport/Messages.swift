@@ -70,6 +70,7 @@ public indirect enum Request: Codable, Sendable, Equatable {
   case takeSimulator(SimulatorRequest)
   case releaseSimulator(SimulatorRelease)
   case listHosts
+  case listPairedHosts
   case listNearbyHosts
   case inviteHost
   case pairHost(PairingTarget, code: PairingCode)
@@ -91,6 +92,7 @@ public enum Response: Codable, Sendable, Equatable {
   case simulator(SimulatorDevice)
   case released(simulatorIDs: [String])
   case hosts([HostStatus])
+  case pairedHosts([PairedHost])
   case nearbyHosts([NearbyHost])
   case host(PairedHost)
   case invitation(Invitation)

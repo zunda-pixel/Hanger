@@ -47,7 +47,7 @@ struct SessionCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-      let hosts = on == nil ? [] : try await DaemonClient().hosts().map(\.host)
+      let hosts = on == nil ? [] : try await DaemonClient().pairedHosts()
       let client = DaemonClient(hostID: try on.map { try HostTable.find($0, in: hosts).id })
       let directory = URL(filePath: repo, directoryHint: .isDirectory).standardizedFileURL
       var path = directory.path(percentEncoded: false)
@@ -113,8 +113,10 @@ struct SessionCommand: AsyncParsableCommand {
 }
 
 enum SessionTable {
+  private static let shortIDLength = 8
+
   static func shortID(_ session: Session) -> String {
-    String(session.id.uuidString.prefix(8)).lowercased()
+    String(session.id.uuidString.prefix(shortIDLength)).lowercased()
   }
 
   static func describe(_ state: SessionState) -> String {
@@ -152,6 +154,9 @@ enum SessionTable {
 
   static func locate(_ prefix: String) async throws -> (Session, DaemonClient) {
     let client = DaemonClient()
+    if prefix.count >= shortIDLength, let session = try? find(prefix, in: await client.sessions()) {
+      return (session, client)
+    }
     let hosts = try await client.sessionsEverywhere()
     do {
       let session = try find(prefix, in: hosts.flatMap { $0.sessions ?? [] })

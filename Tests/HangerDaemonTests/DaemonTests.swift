@@ -405,7 +405,10 @@ import Testing
       let third = try await remote.attach(to: session.id, size: .standard)
       try await third.send(Data("two\n".utf8))
       var last: AttachedSession.Event?
-      while let event = try await third.nextEvent() { last = event; if case .exited = event { break } }
+      while let event = try await third.nextEvent() {
+        last = event
+        if case .exited = event { break }
+      }
       #expect(last == .exited(code: 7))
       second.detach()
       third.detach()
@@ -435,6 +438,37 @@ import Testing
       #expect(try await far.sessions().first?.state == .running)
       #expect(try await near.sessionsEverywhere().last?.sessions == nil)
       await #expect(throws: DaemonClientError.self) { try await remote.sessions() }
+    }
+  }
+
+  @Test func removingAMacEndsWhatThisMacOpenedThere() async throws {
+    try await withPairedDaemons { near, far, host in
+      let remote = near.on(host.id)
+      let session = try await remote.createSession(request("echo ready; read line"))
+      let attached = try await remote.attach(to: session.id, size: .standard)
+      _ = try await read(attached, until: "ready")
+      _ = try await near.removeHost(host.id)
+      while (try? await attached.nextEvent()) != nil {}
+      #expect(try await far.sessions().first?.state == .running)
+      #expect(try await near.pairedHosts().isEmpty)
+    }
+  }
+
+  @Test func explainsWhenTheOtherMacNoLongerKnowsThisOne() async throws {
+    try await withPairedDaemons { near, far, host in
+      try await withDaemon { another, _ in
+        // Another pairing keeps the far Mac listening.
+        let invitation = try await far.inviteHost()
+        let address = HostAddress(name: "127.0.0.1", port: invitation.port)
+        let other = try #require(try await far.pairedHosts().first)
+        _ = try await another.pairHost(.address(address), code: invitation.code)
+        _ = try await far.removeHost(other.id)
+        await #expect {
+          try await near.on(host.id).sessions()
+        } throws: {
+          "\($0)".contains("pair the two again")
+        }
+      }
     }
   }
 

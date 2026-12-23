@@ -159,6 +159,32 @@ import Testing
     }
   }
 
+  @Test(arguments: [PeerRequest.status, .request(.listSessions)])
+  func strangersCannotHoldConnectionsAfterAnAnswer(_ request: PeerRequest) async throws {
+    try await withMacs("B") { macs in
+      let invitation = try await macs[0].service.invite()
+      let port = try #require(NWEndpoint.Port(rawValue: invitation.port))
+      var answered: [FrameConnection] = []
+      defer { answered.forEach { $0.cancel() } }
+      for _ in 0..<40 {
+        let parameters = try PeerNetwork.parameters(identity: HostIdentity(), isServer: false) { _ in
+          true
+        }
+        let stranger = FrameConnection(
+          NWConnection(host: "127.0.0.1", port: port, using: parameters))
+        do {
+          try await stranger.start()
+          try await stranger.send(request)
+          if try await stranger.receive() != nil { answered.append(stranger) }
+        } catch {
+          stranger.cancel()
+        }
+      }
+      #expect(answered.count == 32)
+      #expect(macs[0].service.connectionCount == 32)
+    }
+  }
+
   @Test func strangersCannotSendLargeMessages() async throws {
     try await withMacs("B") { macs in
       let invitation = try await macs[0].service.invite()
