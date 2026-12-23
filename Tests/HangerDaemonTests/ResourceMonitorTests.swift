@@ -44,6 +44,53 @@ import Testing
     #expect(snapshot.sessions == [SessionUsage(sessionID: id, coreUsage: 1.5, memoryByteCount: 5)])
   }
 
+  @Test func countsProcessesThatStartedBetweenReadings() {
+    let id = UUID()
+    let now = ContinuousClock.now
+    func counters(
+      _ offset: Duration, ticks: UInt64, processes: [pid_t: ProcessCounters]
+    ) -> SystemCounters {
+      SystemCounters(
+        instant: now + offset, ticks: ticks, idleTicks: 0, busyTicks: .zero,
+        availableMemoryByteCount: 0, processes: processes)
+    }
+    let snapshot = ResourceMonitor.snapshot(
+      from: counters(
+        .zero, ticks: 100,
+        processes: [
+          10: .init(parentID: 1, sessionID: 10, startTicks: 1, processorTime: .seconds(50)),
+          11: .init(parentID: 10, sessionID: 10),
+          12: .init(parentID: 1, sessionID: 9, startTicks: 2, processorTime: .seconds(90)),
+        ]),
+      to: counters(
+        .seconds(10), ticks: 200,
+        processes: [
+          10: .init(parentID: 1, sessionID: 10, startTicks: 1, processorTime: .seconds(51)),
+          // Was there before, but could not be measured.
+          11: .init(parentID: 10, sessionID: 10, startTicks: 3, processorTime: .seconds(70)),
+          // Took over the number of a process that ended.
+          12: .init(parentID: 10, sessionID: 10, startTicks: 150, processorTime: .seconds(2)),
+          13: .init(parentID: 10, sessionID: 10, startTicks: 160, processorTime: .seconds(4)),
+        ]),
+      sessions: [id: 10], volume: volume)
+    #expect(snapshot.sessions.first?.coreUsage == 0.7)
+  }
+
+  @Test func seesWorkThatStartedAfterTheLastReading() async throws {
+    let monitor = ResourceMonitor()
+    _ = try await monitor.snapshot(sessions: [:], volume: volume)
+    let process = Process()
+    process.executableURL = URL(filePath: "/bin/sh")
+    process.arguments = ["-c", "while :; do :; done"]
+    try process.run()
+    defer { process.terminate() }
+    try await Task.sleep(for: .seconds(1))
+    let id = UUID()
+    let snapshot = try await monitor.snapshot(
+      sessions: [id: process.processIdentifier], volume: volume)
+    #expect((snapshot.sessions.first?.coreUsage ?? 0) > 0.2)
+  }
+
   @Test func readsThisMac() async throws {
     let id = UUID()
     let snapshot = try await ResourceMonitor().snapshot(sessions: [id: getpid()], volume: volume)

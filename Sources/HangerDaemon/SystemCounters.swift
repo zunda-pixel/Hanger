@@ -5,12 +5,14 @@ import HangerCore
 struct ProcessCounters: Sendable, Equatable {
   var parentID: pid_t
   var sessionID: pid_t
-  var processorTime: Duration = .zero
+  var startTicks: UInt64 = 0
+  var processorTime: Duration?
   var memoryByteCount: Int64 = 0
 }
 
 struct SystemCounters: Sendable {
   var instant = ContinuousClock.now
+  var ticks = mach_absolute_time()
   var idleTicks: UInt32
   var busyTicks: SIMD3<UInt32>
   var availableMemoryByteCount: Int64
@@ -121,6 +123,7 @@ struct SystemCounters: Sendable {
         }
       }
       guard result == 0 else { continue }
+      processes[id]?.startTicks = usage.ri_proc_start_abstime
       processes[id]?.processorTime = duration(ofTicks: usage.ri_user_time + usage.ri_system_time)
       processes[id]?.memoryByteCount = Int64(usage.ri_phys_footprint)
     }

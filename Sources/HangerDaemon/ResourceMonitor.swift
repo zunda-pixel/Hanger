@@ -39,9 +39,10 @@ actor ResourceMonitor {
     let elapsed = start.instant.duration(to: end.instant)
     let usage = sessions.map { id, root in
       let members = SystemCounters.members(of: root, in: end.processes)
-      let time = members.reduce(Duration.zero) { sum, process in
-        guard let now = end.processes[process]?.processorTime else { return sum }
-        guard let before = start.processes[process]?.processorTime else { return sum }
+      let time = members.reduce(Duration.zero) { sum, id in
+        guard let process = end.processes[id], let now = process.processorTime else { return sum }
+        if process.startTicks >= start.ticks { return sum + now }
+        guard let before = start.processes[id]?.processorTime else { return sum }
         return sum + max(.zero, now - before)
       }
       return SessionUsage(
