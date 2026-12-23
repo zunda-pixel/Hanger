@@ -5,7 +5,7 @@ import Testing
 
 @Suite struct ScrollbackTests {
   private func filter(_ text: String) -> String {
-    String(decoding: Scrollback.removingQueries(from: Array(text.utf8)[...]), as: UTF8.self)
+    String(decoding: Scrollback.removingSideEffects(from: Array(text.utf8)[...]), as: UTF8.self)
   }
 
   @Test(arguments: [
@@ -15,6 +15,30 @@ import Testing
   ])
   func removesQueries(query: String) {
     #expect(filter("before\(query)after") == "beforeafter")
+  }
+
+  @Test(arguments: [
+    "\u{1B}]52;c;aGk=\u{07}", "\u{1B}]9;hello\u{1B}\\", "\u{1B}]777;notify;a;b\u{07}", "\u{07}",
+  ])
+  func removesNotificationsAndClipboardWrites(sequence: String) {
+    #expect(filter("before\(sequence)after") == "beforeafter")
+  }
+
+  @Test func keepsModesSetInDiscardedOutput() {
+    var scrollback = Scrollback(capacity: 100)
+    scrollback.append(
+      Data("\u{1B}[?2004h\u{1B}[?1000;1006h\u{1B}[?1000l\u{1B}[>1u\u{1B}[>5u\u{1B}[<u\u{1B}[>4;2m".utf8))
+    for number in 0..<100 { scrollback.append(Data("line \(number)\n".utf8)) }
+    let replay = String(decoding: scrollback.replay, as: UTF8.self)
+    #expect(
+      replay.hasPrefix("\u{1B}[?2004h\u{1B}[?1006h\u{1B}[?1000l\u{1B}[>4;2m\u{1B}[>1u\nline "), "\(replay)")
+  }
+
+  @Test func aResetForgetsEarlierModes() {
+    var scrollback = Scrollback(capacity: 10)
+    scrollback.append(Data("\u{1B}[?2004h\u{1B}[>1u\u{1B}c\u{1B}[?25l\n".utf8))
+    scrollback.append(Data("0123456789".utf8))
+    #expect(String(decoding: scrollback.replay, as: UTF8.self).hasPrefix("\u{1B}[?25l0123"))
   }
 
   @Test(arguments: [

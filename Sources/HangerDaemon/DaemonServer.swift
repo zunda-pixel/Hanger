@@ -130,29 +130,37 @@ public final class DaemonServer: Sendable {
   ) async throws {
     let id = attachment.session.id
     try await connection.send(Response.session(attachment.session))
-    try await withThrowingTaskGroup { group in
+    try await withThrowingTaskGroup(of: Bool.self) { group in
       group.addTask {
-        for await output in attachment.output {
-          switch output {
-          case .bytes(let data): try await connection.send(.bytes(data))
-          case .exited(let code): try await connection.send(Response.exited(code: code))
+        do {
+          for await _ in attachment.output.updates {
+            while let output = attachment.output.next() {
+              switch output {
+              case .bytes(let data): try await connection.send(.bytes(data))
+              case .exited(let code): try await connection.send(Response.exited(code: code))
+              }
+            }
           }
+          return true
+        } catch {
+          return false
         }
       }
       group.addTask { [manager] in
         while let frame = try await connection.receive() {
           switch frame {
           case .bytes(let data):
-            await manager.write(data, to: id)
+            try await manager.write(data, to: id)
           case .message(let data):
             switch try JSONDecoder().decode(AttachControl.self, from: data) {
             case .resize(let size): await manager.resize(id, to: size)
             }
           }
         }
+        return true
       }
       defer { group.cancelAll() }
-      try await group.next()
+      while let isDone = try await group.next(), !isDone {}
     }
   }
 }

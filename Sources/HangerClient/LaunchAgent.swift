@@ -41,6 +41,15 @@ public struct LaunchAgent: Sendable {
       ] as [String: Any], format: .xml, options: 0)
   }
 
+  public var installedPaths: HangerPaths? {
+    guard let data = try? Data(contentsOf: propertyListURL),
+      let object = try? unsafe PropertyListSerialization.propertyList(from: data, format: nil),
+      let environment = (object as? [String: Any])?["EnvironmentVariables"] as? [String: String],
+      let root = environment[HangerPaths.homeVariable]
+    else { return nil }
+    return HangerPaths(root: URL(filePath: root, directoryHint: .isDirectory))
+  }
+
   public func install() async throws {
     let path = executable.path(percentEncoded: false)
     guard FileManager.default.isExecutableFile(atPath: path) else {
@@ -52,9 +61,14 @@ public struct LaunchAgent: Sendable {
         attributes: [.posixPermissions: 0o700])
     }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try propertyList().write(to: propertyListURL, options: .atomic)
 
     try await unload()
+    if let status = try? await DaemonClient(paths: paths).status() {
+      throw LaunchAgentError(
+        description:
+          "Another hangerd (process \(status.processID)) is running. Stop it, then try again.")
+    }
+    try propertyList().write(to: propertyListURL, options: .atomic)
     let plist = propertyListURL.path(percentEncoded: false)
     let result = try await launchctl("bootstrap", Self.domain, plist)
     guard result.status == 0 else {

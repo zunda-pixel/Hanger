@@ -17,4 +17,17 @@ import Testing
     #expect(plist["StandardErrorPath"] as? String == "/tmp/a b/logs/hangerd.log")
     #expect(agent.propertyListURL.lastPathComponent == "com.github.zunda-pixel.hangerd.plist")
   }
+
+  @Test func readsWhichHomeIsInstalled() throws {
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let agent = LaunchAgent(
+      executable: URL(filePath: "/opt/bin/hangerd"),
+      paths: HangerPaths(root: URL(filePath: "/tmp/other/", directoryHint: .isDirectory)),
+      directory: directory)
+    #expect(agent.installedPaths == nil)
+    try agent.propertyList().write(to: agent.propertyListURL)
+    #expect(agent.installedPaths?.socket == agent.paths.socket)
+  }
 }

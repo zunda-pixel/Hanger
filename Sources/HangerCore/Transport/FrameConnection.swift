@@ -1,6 +1,5 @@
 import Foundation
 public import Network
-import Synchronization
 
 public final class FrameConnection: Sendable {
   private let connection: NWConnection
@@ -10,28 +9,26 @@ public final class FrameConnection: Sendable {
   }
 
   public func start() async throws {
-    let resumed = Mutex(false)
+    let (results, continuation) = AsyncThrowingStream.makeStream(of: Void.self)
+    @Sendable func finish(_ result: Result<Void, any Error>) {
+      continuation.yield(with: result)
+      continuation.finish()
+    }
     try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-        @Sendable func finish(_ result: Result<Void, any Error>) {
-          let isFirst = resumed.withLock { done in
-            defer { done = true }
-            return !done
-          }
-          if isFirst { continuation.resume(with: result) }
+      connection.stateUpdateHandler = { state in
+        switch state {
+        case .ready: finish(.success(()))
+        case .waiting(let error), .failed(let error): finish(.failure(error))
+        case .cancelled: finish(.failure(TransportError.closed))
+        default: break
         }
-        connection.stateUpdateHandler = { state in
-          switch state {
-          case .ready: finish(.success(()))
-          case .waiting(let error), .failed(let error): finish(.failure(error))
-          case .cancelled: finish(.failure(TransportError.closed))
-          default: break
-          }
-        }
-        connection.start(queue: DispatchQueue(label: "hanger.connection"))
       }
+      connection.start(queue: DispatchQueue(label: "hanger.connection"))
+      for try await _ in results { return }
+      throw TransportError.closed
     } onCancel: {
       connection.cancel()
+      finish(.failure(TransportError.closed))
     }
   }
 

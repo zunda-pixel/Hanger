@@ -19,9 +19,12 @@ final class PTYProcess: Sendable {
   let processID: pid_t
   let events: AsyncStream<Event>
 
+  private static let maximumPendingInput = 1024 * 1024
+
   private let master: Int32
   private let hasExited = Mutex(false)
   private let isClosed = Mutex(false)
+  private let pendingInput = Mutex(0)
   private let writeQueue = DispatchQueue(label: "hanger.pty.write")
 
   init(
@@ -48,8 +51,16 @@ final class PTYProcess: Sendable {
     watch(continuation)
   }
 
+  func waitUntilWritable() async throws {
+    while pendingInput.withLock({ $0 }) > Self.maximumPendingInput {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
   func write(_ data: Data) {
+    pendingInput.withLock { $0 += data.count }
     writeQueue.async { [self] in
+      defer { pendingInput.withLock { $0 -= data.count } }
       guard !isClosed.withLock({ $0 }) else { return }
       unsafe data.withUnsafeBytes { buffer in
         var offset = 0
@@ -90,6 +101,9 @@ final class PTYProcess: Sendable {
         source.cancel()
       }
     }
+    let watching = DispatchGroup()
+    watching.enter()
+    source.setCancelHandler { watching.leave() }
     source.activate()
 
     let thread = Thread { [self] in
@@ -101,7 +115,7 @@ final class PTYProcess: Sendable {
         source.cancel()
         continuation.yield(.exited(code: code))
         continuation.finish()
-        writeQueue.async { [self] in
+        watching.notify(queue: writeQueue) { [self] in
           isClosed.withLock { closed in
             closed = true
             close(master)

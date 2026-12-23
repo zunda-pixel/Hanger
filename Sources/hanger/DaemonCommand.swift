@@ -28,8 +28,8 @@ struct DaemonCommand: AsyncParsableCommand {
 
     func run() async throws {
       let client = DaemonClient()
-      try await requireNoSessions(client, force: force)
       let agent = try LaunchAgent.current()
+      try await requireNoSessions(for: agent, force: force)
       try await agent.install()
       for _ in 0..<50 {
         if let status = try? await client.status() {
@@ -51,8 +51,9 @@ struct DaemonCommand: AsyncParsableCommand {
     var force = false
 
     func run() async throws {
-      try await requireNoSessions(DaemonClient(), force: force)
-      try await LaunchAgent.current().uninstall()
+      let agent = try LaunchAgent.current()
+      try await requireNoSessions(for: agent, force: force)
+      try await agent.uninstall()
       print("hangerd no longer starts at login.")
     }
   }
@@ -63,13 +64,13 @@ private struct LaunchTimeout: Error, CustomStringConvertible {
 }
 
 private func requireNoSessions(
-  _ client: DaemonClient,
+  for agent: LaunchAgent,
   force: Bool
 ) async throws {
-  guard !force else { return }
+  guard !force, let paths = agent.installedPaths else { return }
   let sessions: [Session]
   do {
-    sessions = try await client.sessions()
+    sessions = try await DaemonClient(paths: paths).sessions()
   } catch DaemonClientError.notRunning {
     return
   }

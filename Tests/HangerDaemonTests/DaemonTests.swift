@@ -178,6 +178,54 @@ import Testing
     }
   }
 
+  @Test func inputSentJustBeforeDetachingArrives() async throws {
+    try await withDaemon { client, paths in
+      for attempt in 0..<10 {
+        let file = paths.root.appending(path: "got-\(attempt)").path(percentEncoded: false)
+        let session = try await client.createSession(
+          request("stty -echo; while :; do echo $RANDOM; done & read line; echo $line > \(file); wait"))
+        let attached = try await client.attach(to: session.id, size: .standard)
+        for _ in 0..<20 { _ = try await attached.nextEvent() }
+        try await attached.send(Data("hello\r".utf8))
+        attached.detach()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !FileManager.default.fileExists(atPath: file), ContinuousClock.now < deadline {
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(FileManager.default.fileExists(atPath: file), "attempt \(attempt)")
+        _ = try await client.stopSession(session.id)
+      }
+    }
+  }
+
+  @Test func aSlowClientStaysConnected() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(
+        request("read go; yes 0123456789abcdef | head -c 9000000; echo; echo the-end"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      try await attached.send(Data("\r".utf8))
+      while try await client.sessions().first?.state.isAlive == true {
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      let (text, code) = try await readToEnd(attached)
+      #expect(code == 0)
+      #expect(text.contains("the-end"))
+    }
+  }
+
+  @Test func shutsDownWhileAnAgentIgnoresALargePaste() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(request("stty raw; echo ready; sleep 100"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      _ = try await read(attached, until: "ready")
+      let paste = Task {
+        for _ in 0..<64 { try await attached.send(Data(repeating: 0x61, count: 256 * 1024)) }
+      }
+      try await Task.sleep(for: .milliseconds(300))
+      paste.cancel()
+    }
+  }
+
   @Test func stopKillsAnAgentThatIgnoresTheRequest() async throws {
     try await withDaemon(gracePeriod: .milliseconds(200)) { client, _ in
       let session = try await client.createSession(

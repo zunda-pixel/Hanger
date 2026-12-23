@@ -12,25 +12,20 @@ struct SessionError: Error, CustomStringConvertible {
 }
 
 public actor SessionManager {
-  enum Output: Sendable, Equatable {
-    case bytes(Data)
-    case exited(code: Int32)
-  }
-
   struct Attachment: Sendable {
     let id: UUID
     let session: Session
-    let output: AsyncStream<Output>
+    let output: OutputBuffer
   }
 
   private struct Entry {
     var session: Session
     let process: PTYProcess
     var scrollback = Scrollback()
-    var subscribers: [UUID: AsyncStream<Output>.Continuation] = [:]
+    var subscribers: [UUID: OutputBuffer] = [:]
+    var exitWaiters: [CheckedContinuation<Void, Never>] = []
   }
 
-  private static let maximumPendingChunks = 4096
   private static let exitedSessionLimit = 20
 
   private let environment: [String: String]
@@ -80,10 +75,7 @@ public actor SessionManager {
       entry.process.signal(SIGKILL)
     }
     defer { killer.cancel() }
-    let attachment = try attach(id, size: nil)
-    for await output in attachment.output {
-      if case .exited = output { break }
-    }
+    await withCheckedContinuation { entries[id]?.exitWaiters.append($0) }
     return entries[id]?.session ?? entry.session
   }
 
@@ -98,22 +90,19 @@ public actor SessionManager {
 
   func attach(
     _ id: UUID,
-    size: TerminalSize?
+    size: TerminalSize
   ) throws -> Attachment {
     guard var entry = entries[id] else { throw SessionError.notFound(id) }
-    let (output, continuation) = AsyncStream.makeStream(
-      of: Output.self, bufferingPolicy: .bufferingOldest(Self.maximumPendingChunks))
-    let replay = entry.scrollback.replay
-    if !replay.isEmpty { continuation.yield(.bytes(replay)) }
+    let output = OutputBuffer()
+    _ = output.append(entry.scrollback.replay)
 
     let attachmentID = UUID()
     if case .exited(let code) = entry.session.state {
-      continuation.yield(.exited(code: code))
-      continuation.finish()
+      output.finish(exitCode: code)
     } else {
-      entry.subscribers[attachmentID] = continuation
+      entry.subscribers[attachmentID] = output
       entries[id] = entry
-      if let size { entry.process.resize(size) }
+      entry.process.resize(size)
     }
     return Attachment(id: attachmentID, session: entry.session, output: output)
   }
@@ -125,8 +114,10 @@ public actor SessionManager {
   func write(
     _ data: Data,
     to id: UUID
-  ) {
-    entries[id]?.process.write(data)
+  ) async throws {
+    guard let process = entries[id]?.process else { return }
+    process.write(data)
+    try await process.waitUntilWritable()
   }
 
   func resize(
@@ -144,27 +135,25 @@ public actor SessionManager {
       switch event {
       case .output(let data):
         entries[id]?.scrollback.append(data)
-        broadcast(.bytes(data), to: id)
+        broadcast(data, to: id)
       case .exited(let code):
         entries[id]?.session.state = .exited(code: code)
-        broadcast(.exited(code: code), to: id)
-        entries[id]?.subscribers.values.forEach { $0.finish() }
+        entries[id]?.subscribers.values.forEach { $0.finish(exitCode: code) }
         entries[id]?.subscribers = [:]
+        entries[id]?.exitWaiters.forEach { $0.resume() }
+        entries[id]?.exitWaiters = []
         forgetOldSessions()
       }
     }
   }
 
   private func broadcast(
-    _ output: Output,
+    _ data: Data,
     to id: UUID
   ) {
-    guard let subscribers = entries[id]?.subscribers else { return }
-    for (subscriber, continuation) in subscribers {
-      if case .dropped = continuation.yield(output) {
-        continuation.finish()
-        entries[id]?.subscribers[subscriber] = nil
-      }
+    guard let entry = entries[id] else { return }
+    for subscriber in entry.subscribers.values where !subscriber.append(data) {
+      subscriber.restart(with: entry.scrollback.replay)
     }
   }
 

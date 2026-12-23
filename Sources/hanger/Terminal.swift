@@ -22,12 +22,14 @@ enum Terminal {
   private enum LocalEvent: Sendable {
     case input(Data)
     case resized
+    case terminated(signal: Int32)
   }
 
   private enum Outcome: Sendable {
     case detached
     case exited(code: Int32)
     case disconnected
+    case terminated(signal: Int32)
   }
 
   static func attach(
@@ -51,7 +53,8 @@ enum Terminal {
     }
 
     write(resetSequence)
-    unsafe tcsetattr(STDIN_FILENO, TCSADRAIN, &original)
+    let isTerminated = if case .success(.terminated) = result { true } else { false }
+    unsafe tcsetattr(STDIN_FILENO, isTerminated ? TCSANOW : TCSADRAIN, &original)
 
     let shortID = SessionTable.shortID(attached.session)
     switch try result.get() {
@@ -63,6 +66,8 @@ enum Terminal {
     case .disconnected:
       print("\n[lost the connection to hangerd]")
       throw ExitCode.failure
+    case .terminated(let signal):
+      throw ExitCode(128 + signal)
     }
   }
 
@@ -80,6 +85,8 @@ enum Terminal {
             try await attached.send(data)
           case .resized:
             if let size { try await attached.resize(size) }
+          case .terminated(let signal):
+            return .terminated(signal: signal)
           }
         }
         return .detached
@@ -113,12 +120,20 @@ enum Terminal {
       }
       let resize = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: queue)
       resize.setEventHandler { continuation.yield(.resized) }
+      let terminations = [SIGTERM, SIGHUP, SIGINT].map { number in
+        signal(number, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
+        source.setEventHandler { continuation.yield(.terminated(signal: number)) }
+        return source
+      }
       continuation.onTermination = { _ in
         input.cancel()
         resize.cancel()
+        terminations.forEach { $0.cancel() }
       }
       input.activate()
       resize.activate()
+      terminations.forEach { $0.activate() }
     }
   }
 

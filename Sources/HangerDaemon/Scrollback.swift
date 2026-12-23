@@ -3,7 +3,7 @@ import Foundation
 struct Scrollback {
   let capacity: Int
   private var data = Data()
-  private var isTruncated = false
+  private var modes = TerminalModes()
 
   init(capacity: Int = 2 * 1024 * 1024) {
     self.capacity = capacity
@@ -12,35 +12,49 @@ struct Scrollback {
   mutating func append(_ chunk: Data) {
     data.append(chunk)
     if data.count > capacity + capacity / 4 {
-      data = Data(data.suffix(capacity))
-      isTruncated = true
+      let bytes = [UInt8](data)
+      let start = bytes.count - capacity
+      let cut = bytes[start...].firstIndex { $0 == 0x0A || $0 == 0x1B } ?? start
+      Self.forEachSequence(in: bytes[..<cut]) { modes.apply($0) }
+      data = Data(bytes[cut...])
     }
   }
 
   var replay: Data {
-    var bytes = [UInt8](data)[...]
-    if isTruncated {
-      bytes = bytes.drop { $0 != 0x0A && $0 != 0x1B }
-    }
-    return Self.removingQueries(from: bytes)
+    modes.sequences + Self.removingSideEffects(from: [UInt8](data)[...])
   }
 
-  static func removingQueries(from bytes: ArraySlice<UInt8>) -> Data {
+  static func removingSideEffects(from bytes: ArraySlice<UInt8>) -> Data {
     var result = Data(capacity: bytes.count)
     var index = bytes.startIndex
     while index < bytes.endIndex {
       guard bytes[index] == 0x1B else {
         let end = bytes[index...].firstIndex(of: 0x1B) ?? bytes.endIndex
-        result.append(contentsOf: bytes[index..<end])
+        result.append(contentsOf: bytes[index..<end].lazy.filter { $0 != 0x07 })
         index = end
         continue
       }
       let end = endOfSequence(in: bytes, from: index)
       let sequence = bytes[index..<end]
-      if !isQuery(sequence) { result.append(contentsOf: sequence) }
+      if !isQuery(sequence), !isNotification(sequence) { result.append(contentsOf: sequence) }
       index = end
     }
     return result
+  }
+
+  private static func forEachSequence(
+    in bytes: ArraySlice<UInt8>,
+    _ body: (ArraySlice<UInt8>) -> Void
+  ) {
+    var index = bytes.startIndex
+    while let start = bytes[index...].firstIndex(of: 0x1B) {
+      index = endOfSequence(in: bytes, from: start)
+      body(bytes[start..<index])
+    }
+  }
+
+  private static func isNotification(_ sequence: ArraySlice<UInt8>) -> Bool {
+    ["52", "9", "99", "777"].contains { sequence.starts(with: Array("\u{1B}]\($0);".utf8)) }
   }
 
   private static func endOfSequence(
