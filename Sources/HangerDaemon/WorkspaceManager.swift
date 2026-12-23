@@ -380,13 +380,20 @@ extension Git {
       candidates += try await self("log", "--walk-reflogs", "--format=%H", "refs/stash", "--")
         .split(separator: "\n").map(String.init)
     }
-    let moves = try await self("log", "--walk-reflogs", "--format=%gs", "HEAD", "--")
-    candidates += moves.split(separator: "\n").compactMap { move in
-      let words = move.split(separator: " ")
-      guard move.hasPrefix("checkout: moving from "), words.count > 3,
-        [40, 64].contains(words[3].utf8.count), words[3].allSatisfy(\.isHexDigit)
-      else { return nil }
-      return String(words[3])
+    let tagged = Set(
+      try await self("for-each-ref", "--format=%(objectname) %(*objectname)", "refs/tags")
+        .split(whereSeparator: \.isWhitespace).map(String.init))
+    let history = try await self("log", "--walk-reflogs", "--format=%H %gs", "HEAD", "--")
+    for entry in history.split(separator: "\n") {
+      let words = entry.split(separator: " ").map(String.init)
+      if words.dropFirst().starts(with: ["checkout:", "moving", "from"]) {
+        guard words.count > 4, [40, 64].contains(words[4].utf8.count),
+          words[4].allSatisfy(\.isHexDigit)
+        else { continue }
+        candidates.append(words[4])
+      } else if tagged.contains(words[0]) {
+        candidates.append(words[0])
+      }
     }
     let present = Set(try await existingCommits(candidates + known))
     var revisions = ["HEAD", "--branches"]

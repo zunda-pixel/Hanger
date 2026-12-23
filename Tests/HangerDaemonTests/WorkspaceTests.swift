@@ -233,6 +233,8 @@ import Testing
     ["checkout --quiet -b topic", "commit --quiet --all -m Work", "checkout --quiet -"],
     ["checkout --quiet --detach", "commit --quiet --all -m Work", "checkout --quiet -"],
     ["stash --quiet"],
+    ["commit --quiet --all -m Work", "tag saved", "reset --quiet --hard HEAD^"],
+    ["commit --quiet --all -m Work", "tag -a -m Saved saved", "reset --quiet --hard HEAD^"],
   ])
   func keepsWorkThatIsOutOfSight(_ commands: [String]) async throws {
     try await withFixture { fixture in
