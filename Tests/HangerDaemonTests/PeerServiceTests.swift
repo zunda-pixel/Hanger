@@ -212,6 +212,37 @@ import Testing
     }
   }
 
+  @Test func ignoresAdvertisementsWithoutAFingerprint() {
+    func found(_ name: String) -> NearbyHosts.Found {
+      NearbyHosts.Found(name: name, endpoint: .hostPort(host: "127.0.0.1", port: 1))
+    }
+    let id = String(repeating: "a1", count: 32)
+    let hosts = NearbyHosts.group([
+      (id, found("B")), ("\u{1B}[31mX", found("C")), (id.uppercased(), found("D")), (id, found("A")),
+    ])
+    #expect(hosts == [id: [found("A"), found("B")]])
+    let many = (0..<20).map { (id: id, found: found("\($0)")) }
+    #expect(NearbyHosts.group(many)[id]?.count == 4)
+  }
+
+  @Test func findsTheRealMacAmongImpostors() async throws {
+    try await withMacs("A", "B") { macs in
+      let real = try await macs[0].service.invite()
+      let impostor = try await macs[1].service.invite()
+      let id = real.hostID
+      let endpoints = [impostor.port, real.port].map {
+        NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: $0) ?? .any)
+      }
+      for endpoints in [endpoints, endpoints.reversed()] {
+        let connection = try await PeerNetwork.connect(to: endpoints, identity: HostIdentity()) {
+          $0 == id
+        }
+        #expect(PeerNetwork.peerFingerprint(of: connection) == id)
+        connection.cancel()
+      }
+    }
+  }
+
   @Test func remembersIPv4AddressesWithoutTheirInterface() {
     #expect(PeerNetwork.name(of: "192.168.0.2%lo0") == "192.168.0.2")
     #expect(PeerNetwork.name(of: "fe80::1%lo0") == "fe80::1%lo0")

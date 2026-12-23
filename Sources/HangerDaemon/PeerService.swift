@@ -150,7 +150,7 @@ public actor PeerService {
     defer { finishUsingListener() }
     let port = try await listen()
     let invitation = Invitation(
-      hostName: name, code: PairingCode(), port: port, expiresAt: Date().addingTimeInterval(invitationLifetime))
+      hostID: try identity().fingerprint, code: PairingCode(), port: port, expiresAt: Date().addingTimeInterval(invitationLifetime))
     admission.withLock { $0.invitation = invitation }
     return invitation
   }
@@ -163,32 +163,28 @@ public actor PeerService {
     listenerUses += 1
     defer { finishUsingListener() }
     let port = try await listen()
-    let endpoint: NWEndpoint
+    let endpoints: [NWEndpoint]
     let expected: String?
     let targetName: String
-    let usesIPv4: Bool
     switch target {
     case .address(let address):
-      (endpoint, expected, targetName) = (Self.endpoint(address), nil, address.description)
-      usesIPv4 = !PeerNetwork.isLiteral(address.name)
+      (endpoints, expected, targetName) = ([Self.endpoint(address)], nil, address.description)
     case .nearby(let id):
-      guard let found = try await browse()?.find(id) else { throw PeerError.notNearby }
-      (endpoint, expected, targetName) = (found.endpoint, id, Self.printable(found.name))
-      usesIPv4 = true
+      let found = try await browse()?.find(id) ?? []
+      guard let first = found.first else { throw PeerError.notNearby }
+      (endpoints, expected, targetName) = (found.map(\.endpoint), id, Self.printable(first.name))
     }
     return try await withDeadline(Self.requestDeadline) { [self] in
-      let connection = NWConnection(
-        to: endpoint,
-        using: try PeerNetwork.parameters(
-          identity: identity, isServer: false, usesIPv4: usesIPv4
-        ) { expected == nil || $0 == expected })
-      let frames = FrameConnection(connection)
-      defer { frames.cancel() }
+      let connection: NWConnection
       do {
-        try await frames.start()
+        connection = try await PeerNetwork.connect(to: endpoints, identity: identity) {
+          expected == nil || $0 == expected
+        }
       } catch {
         throw PeerError.unreachable(targetName, error)
       }
+      let frames = FrameConnection(connection)
+      defer { frames.cancel() }
       guard let remote = connection.currentPath?.remoteEndpoint, PeerNetwork.isAllowed(remote),
         case .hostPort(let remoteHost, let remotePort) = remote
       else { throw PeerError.isPublic(targetName) }
@@ -249,7 +245,7 @@ public actor PeerService {
     let found = try await browse()?.settled() ?? [:]
     let paired = Set(admission.withLock(\.hosts).map(\.id))
     return found.filter { $0.key != own }
-      .map { NearbyHost(id: $0, name: Self.printable($1.name), isPaired: paired.contains($0)) }
+      .map { NearbyHost(id: $0, name: Self.printable($1.first?.name ?? ""), isPaired: paired.contains($0)) }
       .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
   }
 
@@ -281,30 +277,12 @@ public actor PeerService {
     _ request: PeerRequest,
     to host: PairedHost
   ) async throws -> PeerResponse {
-    if let found = nearby?[host.id] {
-      do {
-        return try await self.request(request, to: host, at: found.endpoint, usesIPv4: true)
-      } catch {
-      }
-    }
-    return try await self.request(
-      request, to: host, at: Self.endpoint(host.address),
-      usesIPv4: !PeerNetwork.isLiteral(host.address.name))
-  }
-
-  private func request(
-    _ request: PeerRequest,
-    to host: PairedHost,
-    at endpoint: NWEndpoint,
-    usesIPv4: Bool
-  ) async throws -> PeerResponse {
-    let parameters = try PeerNetwork.parameters(
-      identity: identity(), isServer: false, usesIPv4: usesIPv4
-    ) { $0 == host.id }
+    let endpoints = (nearby?[host.id] ?? []).map(\.endpoint) + [Self.endpoint(host.address)]
+    let identity = try identity()
     return try await withDeadline(.seconds(3)) {
-      let connection = FrameConnection(NWConnection(to: endpoint, using: parameters))
+      let connection = FrameConnection(
+        try await PeerNetwork.connect(to: endpoints, identity: identity) { $0 == host.id })
       defer { connection.cancel() }
-      try await connection.start()
       try await connection.send(request)
       return try await connection.receive(PeerResponse.self, limit: Self.maximumMessageLength)
     }

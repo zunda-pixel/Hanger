@@ -67,7 +67,7 @@ Run this on one Mac. It prints a code that works once, for ten minutes.
 hanger host invite
 ```
 
-Then run this on the other one, with the first Mac's name:
+Then run this on the other one, with the first Mac's ID or name:
 
 ```sh
 hanger host nearby                          # Macs on this network that can be paired

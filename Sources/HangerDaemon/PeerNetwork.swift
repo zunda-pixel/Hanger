@@ -1,4 +1,5 @@
 import Foundation
+import HangerCore
 import Network
 import Security
 
@@ -66,6 +67,47 @@ enum PeerNetwork {
       ip?.version = .v4
     }
     return parameters
+  }
+
+  static func connect(
+    to endpoints: [NWEndpoint],
+    identity: HostIdentity,
+    admits: @escaping @Sendable (String) -> Bool
+  ) async throws -> NWConnection {
+    try await withThrowingTaskGroup(of: NWConnection.self) { group in
+      for endpoint in endpoints {
+        let connection = NWConnection(
+          to: endpoint,
+          using: try parameters(
+            identity: identity, isServer: false, usesIPv4: !isLiteral(endpoint), admits: admits))
+        group.addTask {
+          do {
+            try await FrameConnection(connection).start()
+            return connection
+          } catch {
+            connection.cancel()
+            throw error
+          }
+        }
+      }
+      var failure: any Error = TransportError.closed
+      while let result = await group.nextResult() {
+        switch result {
+        case .success(let connection):
+          group.cancelAll()
+          while let late = await group.nextResult() { try? late.get().cancel() }
+          return connection
+        case .failure(let error): failure = error
+        }
+      }
+      throw failure
+    }
+  }
+
+  private static func isLiteral(_ endpoint: NWEndpoint) -> Bool {
+    guard case .hostPort(let host, _) = endpoint else { return false }
+    if case .name = host { return false }
+    return true
   }
 
   static func peerFingerprint(of connection: NWConnection) -> String? {

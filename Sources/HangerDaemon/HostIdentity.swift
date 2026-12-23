@@ -15,6 +15,11 @@ struct HostIdentity: Sendable {
     SHA256.hash(data: certificate).map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
   }
 
+  static func isFingerprint(_ text: String) -> Bool {
+    text.utf8.count == SHA256.byteCount * 2
+      && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+  }
+
   init() throws {
     let key = P256.Signing.PrivateKey()
     let name = try DistinguishedName { CommonName("Hanger") }

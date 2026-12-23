@@ -95,18 +95,18 @@ public struct HostAddress: Codable, Sendable, Equatable, CustomStringConvertible
 }
 
 public struct Invitation: Codable, Sendable, Equatable {
-  public let hostName: String
+  public let hostID: String
   public let code: PairingCode
   public let port: UInt16
   public let expiresAt: Date
 
   public init(
-    hostName: String,
+    hostID: String,
     code: PairingCode,
     port: UInt16,
     expiresAt: Date
   ) {
-    self.hostName = hostName
+    self.hostID = hostID
     self.code = code
     self.port = port
     self.expiresAt = expiresAt
