@@ -4,7 +4,7 @@ Run Claude Code and Codex across several Macs, and let them share the iOS simula
 
 > [!NOTE]
 > Hanger is at an early stage. It can run agent sessions on paired Macs, with a copy of your code, and share
-> simulators within each Mac. Choosing the least busy Mac comes next. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
+> simulators within each Mac. The app only shows how busy your Macs are so far. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
 
 ## Why
 
@@ -32,6 +32,7 @@ network or Tailscale.
 | `HangerClient` | Client library for the CLI, the MCP server and the app |
 | `hanger` | Command-line tool |
 | `HangerMCP` | MCP server for agents |
+| `HangerUI`, `App/` | The Mac app |
 | `hanger-shim` | Stands in for `xcrun` and `xcodebuild` inside a session |
 
 ## Using sessions
@@ -126,6 +127,11 @@ hanger workspace remove 5f6e --on "Mac Studio"
   send.
 - Pass `--workspace 5f6e` to work in a copy again, for example with `--continue`. Pass `--no-copy` to use a
   directory that already exists there at the same path.
+
+## The app
+
+Open `App/Hanger.xcodeproj` in Xcode and run it. It lists this Mac and the paired ones, with their load. `hangerd` has
+to be running. The app only asks for the load while its window is visible.
 
 ## Sharing simulators
 
