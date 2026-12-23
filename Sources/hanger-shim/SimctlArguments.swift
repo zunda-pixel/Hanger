@@ -1,8 +1,7 @@
 enum SimctlArguments {
   private static let creating: Set = ["create", "clone"]
-  private static let harmless: Set = [
-    "help", "list", "runtime", "logverbose", "diagnose", "personalization",
-  ]
+  private static let affectingOthers: Set = ["delete", "pair", "unpair", "pair_activate"]
+  private static let harmless: Set = ["help", "list", "diagnose"]
 
   static func needsCheck(_ arguments: [String]) -> Bool {
     subcommandIndex(in: arguments).map { !harmless.contains(arguments[$0]) } ?? false
@@ -15,10 +14,22 @@ enum SimctlArguments {
     guard let index = subcommandIndex(in: arguments) else { return arguments }
     let subcommand = arguments[index]
     if creating.contains(subcommand) { throw ShimRefusal.creating(subcommand) }
-    if subcommand == "delete" { throw ShimRefusal.everyDevice }
+    if affectingOthers.contains(subcommand) { throw ShimRefusal.everyDevice }
+    if ["runtime", "personalization"].contains(subcommand) {
+      let action = arguments[(index + 1)...].first { !$0.hasPrefix("-") } ?? ""
+      let removes = ["delete", "unmount", "remove", "revoke"].contains { action.hasPrefix($0) }
+      if removes { throw ShimRefusal.everyDevice }
+      return arguments
+    }
 
     var checked = arguments
     let positions = devicePositions(in: arguments, after: index, subcommand: subcommand)
+    if subcommand == "logverbose", let first = positions.first,
+      ["enable", "disable"].contains(arguments[first])
+    {
+      checked.insert(try simulators.resolve(nil), at: first)
+      return checked
+    }
     for position in positions {
       switch arguments[position] {
       case "all": throw ShimRefusal.everyDevice
@@ -61,7 +72,7 @@ enum SimctlArguments {
     }
     switch subcommand {
     case "shutdown", "erase": return positions
-    case "pair", "pbsync": return Array(positions.prefix(2))
+    case "pbsync": return Array(positions.prefix(2))
     default: return Array(positions.prefix(1))
     }
   }

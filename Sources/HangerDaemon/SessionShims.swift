@@ -33,15 +33,20 @@ public struct SessionShims: Sendable {
       try? FileManager.default.removeItem(atPath: link)
       try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
     }
-    for name in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
-      try Data(Self.startupFile(name).utf8).write(to: zsh.appending(path: name), options: .atomic)
+    for name in [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"] {
+      let file = zsh.appending(path: name)
+      let contents = Data(Self.startupFile(name).utf8)
+      if (try? Data(contentsOf: file)) == contents { continue }
+      try contents.write(to: file, options: .atomic)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o400], ofItemAtPath: file.path(percentEncoded: false))
     }
   }
 
   func environment(from base: [String: String]) -> [String: String] {
     var environment = base
     environment[Self.userDirectoryVariable] =
-      base[Self.userDirectoryVariable] ?? base["ZDOTDIR"] ?? base["HOME"] ?? NSHomeDirectory()
+      base["HANGER_ZDOTDIR"] == nil ? base["ZDOTDIR"] : base[Self.userDirectoryVariable]
     environment["ZDOTDIR"] = Self.path(of: zsh)
     environment["HANGER_ZDOTDIR"] = Self.path(of: zsh)
     environment["HANGER_SHIMS"] = Self.path(of: commands)
@@ -54,18 +59,37 @@ public struct SessionShims: Sendable {
   }
 
   private static func startupFile(_ name: String) -> String {
-    """
-    if [[ "$HISTFILE" == "$HANGER_ZDOTDIR"/* ]]; then
-      HISTFILE="$HANGER_USER_ZDOTDIR/.zsh_history"
-    fi
-    ZDOTDIR="$HANGER_USER_ZDOTDIR"
-    if [[ -f "$ZDOTDIR/\(name)" ]]; then
-      source "$ZDOTDIR/\(name)"
-    fi
-    export HANGER_USER_ZDOTDIR="${ZDOTDIR:-$HOME}"
-    export ZDOTDIR="$HANGER_ZDOTDIR"
-    export PATH="$HANGER_SHIMS:${PATH//$HANGER_SHIMS:/}"
+    let start = """
+      __hanger_directory="${HANGER_USER_ZDOTDIR-}"
+      __hanger_exports="$__hanger_directory"
 
-    """
+      """
+    let body = """
+      if [[ "${HISTFILE-}" == "$HANGER_ZDOTDIR"/* ]]; then
+        HISTFILE="${__hanger_directory:-$HOME}/.zsh_history"
+      fi
+      unset ZDOTDIR
+      if [[ -n "$__hanger_directory" ]]; then
+        ZDOTDIR="$__hanger_directory"
+      fi
+      if [[ -n "$__hanger_exports" ]]; then
+        export ZDOTDIR
+      fi
+      if [[ -f "${ZDOTDIR:-$HOME}/\(name)" ]]; then
+        source "${ZDOTDIR:-$HOME}/\(name)"
+      fi
+      __hanger_directory="${ZDOTDIR-}"
+      if [[ "${(t)ZDOTDIR-}" == *export* ]]; then
+        __hanger_exports=yes
+        export HANGER_USER_ZDOTDIR="$ZDOTDIR"
+      else
+        __hanger_exports=
+        unset HANGER_USER_ZDOTDIR
+      fi
+      export ZDOTDIR="$HANGER_ZDOTDIR"
+      export PATH="$HANGER_SHIMS:${PATH//$HANGER_SHIMS:/}"
+
+      """
+    return name == ".zshenv" ? start + body : body
   }
 }

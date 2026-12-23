@@ -15,6 +15,24 @@ struct ShimRefusal: Error, Equatable, CustomStringConvertible {
   static let everyDevice = Self(
     description: "This would affect simulators that other sessions use. Name your own instead.")
 
+  static let noDestination = Self(
+    description: """
+      Say where to test, because Xcode might pick another session's simulator. Add \
+      -destination 'platform=iOS Simulator' for the one this session holds, or for example \
+      -destination 'platform=macOS'.
+      """)
+
+  static func wrongSystem(
+    _ system: String,
+    held: SimulatorDevice
+  ) -> Self {
+    Self(
+      description: """
+        This session holds \(held.name) with \(held.runtime), not \(system). Leave OS out to use it, \
+        or run `hanger sim release` and take one with that version.
+        """)
+  }
+
   static func notHeld(
     _ device: String?,
     held: SimulatorDevice?
@@ -49,8 +67,17 @@ struct SessionSimulators {
       .first { $0.availability == .lent(to: .session(session)) }?.device
   }
 
-  func resolve(_ device: String?) throws -> String {
+  func resolve(
+    _ device: String?,
+    system: String? = nil
+  ) throws -> String {
     guard let held, held.matches(device) else { throw ShimRefusal.notHeld(device, held: held) }
+    if let system, system.lowercased() != "latest" {
+      let version = held.runtime.split(separator: " ").last ?? ""
+      guard version == system || version.hasPrefix("\(system).") else {
+        throw ShimRefusal.wrongSystem(system, held: held)
+      }
+    }
     return held.id
   }
 }

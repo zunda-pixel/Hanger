@@ -33,6 +33,8 @@ import Testing
     "xcrun simctl list -j", "xcrun simctl help create", "xcrun simctl", "xcrun --find simctl",
     "xcrun --sdk iphonesimulator --show-sdk-path", "xcrun swift create", "xcodebuild -version",
     "xcodebuild -scheme App -destination platform=iOS_Simulator,name=Other build",
+    "xcodebuild build -scheme test -destination platform=iOS_Simulator,name=Other",
+    "xcodebuild -showdestinations -scheme App test",
   ])
   func leavesHarmlessCommandsAlone(command: String) throws {
     #expect(try run(command, holding: nil) == "unchecked")
@@ -44,7 +46,10 @@ import Testing
     "xcrun simctl delete AAAA", "xcrun simctl shutdown all", "xcrun simctl erase AAAA all",
     "xcrun simctl boot BBBB", "xcrun simctl erase AAAA BBBB", "xcrun simctl launch --console BBBB app",
     "xcodebuild test -destination platform=iOS_Simulator,name=iPad_Pro",
-    "xcodebuild test -destination id=BBBB",
+    "xcodebuild test -destination id=BBBB", "xcodebuild test -scheme App",
+    "xcodebuild test -destination platform=iOS_Simulator,name=iPhone_18_Pro,OS=26.0",
+    "xcrun simctl runtime delete all", "xcrun simctl runtime unmount X", "xcrun simctl unpair X",
+    "xcrun simctl logverbose BBBB enable",
     "xcrun xcodebuild test -destination platform=iOS_Simulator,id=BBBB",
   ])
   func refusesOtherSimulators(command: String) {
@@ -64,6 +69,17 @@ import Testing
     ("xcrun simctl launch --console booted com.example booted", "simctl launch --console AAAA com.example booted"),
     ("xcrun simctl spawn -a arm64 iPhone_18_Pro log", "simctl spawn -a arm64 AAAA log"),
     ("xcrun simctl pbsync host booted", "simctl pbsync host AAAA"),
+    ("xcrun simctl logverbose enable", "simctl logverbose AAAA enable"),
+    ("xcrun simctl runtime list", "simctl runtime list"),
+    ("xcodebuild test -scheme Mac -sdk macosx", "test -scheme Mac -sdk macosx"),
+    (
+      "xcodebuild test -scheme App -sdk iphonesimulator",
+      "test -scheme App -sdk iphonesimulator -destination id=AAAA -parallel-testing-enabled NO"
+    ),
+    (
+      "xcodebuild test -destination platform=iOS_Simulator,arch=x86_64,name=iPhone_18_Pro,OS=27.3",
+      "test -destination platform=iOS_Simulator,arch=x86_64,id=AAAA -parallel-testing-enabled NO"
+    ),
     ("xcodebuild test -destination platform=macOS", "test -destination platform=macOS"),
     (
       "xcodebuild -parallel-testing-enabled YES -destination platform=iOS_Simulator,name=iPhone_18_Pro,OS=latest test",
