@@ -1,6 +1,8 @@
 import Foundation
 import HangerClient
 import HangerCore
+import HangerMCP
+import MCP
 import Synchronization
 import Testing
 
@@ -298,6 +300,36 @@ import Testing
       _ = await waiting.result
       while try await !client.simulators().waiting.isEmpty {}
       #expect(try await client.releaseSimulator(.heldBy(holder)) == ["A"])
+    }
+  }
+
+  @Test func agentsBorrowSimulatorsOverMCP() async throws {
+    try await withDaemon(simulators: FakeSimulators([(id: "A", type: "Phone")])) { client, _ in
+      let session = try await client.createSession(request("read line"))
+      let (near, far) = InMemoryTransport.makePair()
+      let serving = Task {
+        try await MCPServer(client: client, holder: .session(session.id)).run(on: far)
+      }
+      let agent = Client(name: "test", version: "1")
+      try await agent.connect(transport: near)
+      let unknown = try await agent.callTool(name: "sim_lease", arguments: ["device": "Watch"])
+      #expect(unknown.isError)
+      let lease = try await agent.callTool(name: "sim_lease", arguments: ["device": "Phone"])
+      #expect(lease.content.first?.textValue?.contains("UDID: A") == true)
+      let status = try await agent.callTool(name: "sim_status", arguments: [:])
+      #expect(status.content.first?.textValue?.contains("| yours | A") == true)
+
+      let other = SimulatorHolder.process(getpid())
+      let waiting = Task {
+        try await client.takeSimulator(SimulatorRequest(device: nil, holder: other))
+      }
+      while try await client.simulators().waiting.isEmpty {}
+      let blocked = Task { try await agent.callTool(name: "sim_release", arguments: [:]) }
+      #expect(try await blocked.value.content.first?.textValue == "Returned A.")
+      #expect(try await waiting.value.id == "A")
+      await agent.disconnect()
+      serving.cancel()
+      _ = await serving.result
     }
   }
 

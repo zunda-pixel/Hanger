@@ -16,11 +16,35 @@ import Testing
     agent: AgentKind,
     resume: Resume?,
     expected: [String]
-  ) {
+  ) throws {
     let request = SessionRequest(
       agent: agent, workingDirectory: "/", resume: resume, arguments: ["--model", "x y"])
-    let command = request.agentCommand
+    let command = try request.agentCommand()
     #expect([command.executable] + command.arguments == expected + ["--model", "x y"])
+  }
+
+  @Test func connectsAgentsToHanger() throws {
+    let connection = HangerConnection(
+      command: "/a b/\"hanger", environment: ["HANGER_SESSION_ID": "ID", "HANGER_HOME": "/日本"])
+    var request = SessionRequest(agent: .claude, workingDirectory: "/", resume: .latest)
+    let claude = try request.agentCommand(connection: connection)
+    #expect(
+      claude.arguments == [
+        #"--mcp-config={"mcpServers":{"hanger":{"args":["mcp"],"command":"/a b/\"hanger","env":{"HANGER_HOME":"/日本","HANGER_SESSION_ID":"ID"}}}}"#,
+        "--continue",
+      ])
+    request.agent = .codex
+    let codex = try request.agentCommand(connection: connection)
+    #expect(
+      codex.arguments == [
+        "-c", #"mcp_servers.hanger.command="/a b/\"hanger""#,
+        "-c", #"mcp_servers.hanger.args=["mcp"]"#,
+        "-c", #"mcp_servers.hanger.env={ HANGER_HOME = "/日本", HANGER_SESSION_ID = "ID" }"#,
+        "-c", "mcp_servers.hanger.tool_timeout_sec=86400",
+        "resume", "--last",
+      ])
+    request.executable = "/bin/sh"
+    #expect(try request.agentCommand(connection: connection).arguments == ["resume", "--last"])
   }
 
   @Test(arguments: [

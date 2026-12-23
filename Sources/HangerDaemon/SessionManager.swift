@@ -70,9 +70,11 @@ public actor SessionManager {
     let session = Session(agent: request.agent, workingDirectory: request.workingDirectory)
     let shell = LoginShell(environment: environment)
     let base = LoginShell.environment(from: environment, sessionID: session.id.uuidString)
+    let command = try request.agentCommand(
+      connection: shims?.connection(sessionID: session.id.uuidString))
     let process = try PTYProcess(
       executable: shell.path,
-      arguments: shell.arguments(for: request.agentCommand),
+      arguments: shell.arguments(for: command),
       environment: shims?.environment(from: base) ?? base,
       workingDirectory: request.workingDirectory,
       size: request.size)
