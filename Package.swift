@@ -53,12 +53,18 @@ let package = Package(
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ]
     ),
-    .executableTarget(name: "hanger-shim", dependencies: ["HangerCore"]),
+    .executableTarget(name: "hanger-shim", dependencies: ["HangerCore", "HangerClient"]),
     .testTarget(name: "HangerCoreTests", dependencies: ["HangerCore"]),
     .testTarget(name: "HangerClientTests", dependencies: ["HangerCore", "HangerClient"]),
+    .testTarget(name: "HangerShimTests", dependencies: ["HangerCore", "hanger-shim"]),
     .testTarget(name: "HangerCLITests", dependencies: ["HangerCore", "hanger"]),
     .testTarget(
-      name: "HangerDaemonTests", dependencies: ["HangerCore", "HangerClient", "HangerDaemon"]),
+      name: "HangerDaemonTests",
+      dependencies: [
+        "HangerCore", "HangerClient", "HangerDaemon",
+        .product(name: "Subprocess", package: "swift-subprocess"),
+      ]
+    ),
   ],
   swiftLanguageModes: [.v6]
 )

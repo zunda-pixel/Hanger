@@ -53,7 +53,7 @@ hanger session new --agent codex --continue # resume the latest conversation
 - Agents start through your login shell (zsh or bash), so they are found on your usual `PATH`. For one that is
   not, pass `--executable`.
 - Sessions end when `hangerd` stops. Use `--continue` or `--resume` to pick the conversation up again.
-- Keep `hangerd` next to `hanger`, and run `hanger daemon install` again after moving them.
+- Keep `hangerd` and `hanger-shim` next to `hanger`, and run `hanger daemon install` again after moving them.
 
 ## Sharing simulators
 
@@ -66,6 +66,10 @@ hanger sim release
 - `--device` takes a device type, a simulator's name or a UDID. Leave it out to accept any iPhone or iPad.
 - Inside a session the simulator belongs to that session. Elsewhere, say which process it belongs to with
   `--owner-pid $$`. Either way, it is returned when its holder ends.
+- Inside a session, `xcrun simctl` and `xcodebuild test` only work on the simulator the session holds, and
+  creating or deleting simulators is refused. `booted` means the one it holds.
+- This is a guard rail, not a sandbox. Xcode itself, `/usr/bin/xcrun` by its full path, and login shells other
+  than zsh that an agent starts are not covered.
 - Simulators that something else booted are never lent out or shut down.
 - Simulators that Hanger booted shut down after five minutes without a holder, and when `hangerd` stops.
 

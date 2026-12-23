@@ -14,7 +14,12 @@ struct HangerdCommand: AsyncParsableCommand {
 
   func run() async throws {
     let paths = HangerPaths()
-    let server = DaemonServer(paths: paths, manager: SessionManager())
+    let shims = Bundle.main.executableURL.map {
+      SessionShims(
+        paths: paths,
+        executable: $0.deletingLastPathComponent().appending(path: "hanger-shim"))
+    }
+    let server = DaemonServer(paths: paths, manager: SessionManager(shims: shims))
     let task = Task {
       try await server.run {
         let line = "hangerd is listening on \(paths.socket.path(percentEncoded: false))\n"
