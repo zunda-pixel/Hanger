@@ -52,6 +52,10 @@ hanger session new --agent codex --continue # resume the latest conversation
 
 - Agents start through your login shell (zsh or bash), so they are found on your usual `PATH`. For one that is
   not, pass `--executable`.
+- `session list` shows `waiting` when the agent has finished, or needs an answer or an approval. After you
+  approve a tool, it shows `running` once that tool is done.
+- Codex asks you to review Hanger's hooks the first time, and reports nothing until you trust them.
+- If you pass your own `--settings` to Claude Code, the state stays `running`.
 - Sessions end when `hangerd` stops. Use `--continue` or `--resume` to pick the conversation up again.
 - Keep `hangerd` and `hanger-shim` next to `hanger`, and run `hanger daemon install` again after moving them.
 

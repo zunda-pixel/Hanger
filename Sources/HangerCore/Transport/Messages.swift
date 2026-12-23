@@ -63,6 +63,7 @@ public enum Request: Codable, Sendable, Equatable {
   case createSession(SessionRequest)
   case listSessions
   case stopSession(id: UUID)
+  case reportActivity(sessionID: UUID, AgentActivity)
   case attach(id: UUID, size: TerminalSize)
   case listSimulators
   case takeSimulator(SimulatorRequest)

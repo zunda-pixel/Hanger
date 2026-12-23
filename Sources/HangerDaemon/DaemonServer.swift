@@ -128,6 +128,8 @@ public final class DaemonServer: Sendable {
       try await connection.send(Response.sessions(manager.sessions))
     case .stopSession(let id):
       try await connection.send(Response.session(manager.stop(id)))
+    case .reportActivity(let id, let activity):
+      try await connection.send(Response.session(manager.report(activity, for: id)))
     case .listSimulators:
       try await connection.send(Response.simulators(simulators.overview()))
     case .takeSimulator(let request):

@@ -5,6 +5,11 @@ public enum AgentKind: String, Codable, Sendable, CaseIterable {
   case codex
 }
 
+public enum AgentActivity: String, Codable, Sendable, CaseIterable {
+  case running
+  case waiting
+}
+
 public enum SessionState: Codable, Sendable, Equatable {
   case running
   case waitingForInput

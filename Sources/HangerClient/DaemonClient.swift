@@ -37,6 +37,14 @@ public struct DaemonClient: Sendable {
     try await session(from: .stopSession(id: id))
   }
 
+  @discardableResult
+  public func report(
+    _ activity: AgentActivity,
+    for id: UUID
+  ) async throws -> Session {
+    try await session(from: .reportActivity(sessionID: id, activity))
+  }
+
   public func sessions() async throws -> [Session] {
     guard case .sessions(let sessions) = try await request(.listSessions) else {
       throw TransportError.unexpectedFrame

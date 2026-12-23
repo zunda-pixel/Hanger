@@ -83,6 +83,22 @@ public actor SessionManager {
     return session
   }
 
+  func report(
+    _ activity: AgentActivity,
+    for id: UUID
+  ) throws -> Session {
+    guard var session = entries[id]?.session else { throw SessionError.notFound(id) }
+    if session.state.isAlive {
+      session.state =
+        switch activity {
+        case .running: .running
+        case .waiting: .waitingForInput
+        }
+      entries[id]?.session = session
+    }
+    return session
+  }
+
   func stop(_ id: UUID) async throws -> Session {
     guard let entry = entries[id] else { throw SessionError.notFound(id) }
     guard entry.session.state.isAlive else { return entry.session }

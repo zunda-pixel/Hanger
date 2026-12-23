@@ -333,6 +333,20 @@ import Testing
     }
   }
 
+  @Test func agentsReportWhatTheyAreDoing() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(request("read line"))
+      #expect(try await client.report(.waiting, for: session.id).state == .waitingForInput)
+      #expect(try await client.sessions().map(\.state) == [.waitingForInput])
+      #expect(try await client.report(.running, for: session.id).state == .running)
+      let stopped = try await client.stopSession(session.id)
+      #expect(try await client.report(.waiting, for: session.id).state == stopped.state)
+      await #expect(throws: DaemonClientError.self) {
+        try await client.report(.waiting, for: UUID())
+      }
+    }
+  }
+
   @Test func rejectsBadRequests() async throws {
     try await withDaemon { client, _ in
       await #expect(throws: DaemonClientError.self) { try await client.stopSession(UUID()) }
