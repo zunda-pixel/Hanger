@@ -6,6 +6,9 @@ struct HangerCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "hanger",
     abstract: "Run coding agents across your Macs and share their simulators.",
-    version: HangerVersion.current
+    version: HangerVersion.current,
+    subcommands: [SessionCommand.self, DaemonCommand.self]
   )
 }
+
+extension AgentKind: ExpressibleByArgument {}

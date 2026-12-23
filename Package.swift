@@ -48,6 +48,10 @@ let package = Package(
     ),
     .executableTarget(name: "hanger-shim", dependencies: ["HangerCore"]),
     .testTarget(name: "HangerCoreTests", dependencies: ["HangerCore"]),
+    .testTarget(name: "HangerClientTests", dependencies: ["HangerCore", "HangerClient"]),
+    .testTarget(name: "HangerCLITests", dependencies: ["HangerCore", "hanger"]),
+    .testTarget(
+      name: "HangerDaemonTests", dependencies: ["HangerCore", "HangerClient", "HangerDaemon"]),
   ],
   swiftLanguageModes: [.v6]
 )

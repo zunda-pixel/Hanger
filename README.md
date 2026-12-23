@@ -3,8 +3,8 @@
 Run Claude Code and Codex across several Macs, and let them share the iOS simulators you already have.
 
 > [!NOTE]
-> Hanger is at an early stage. The package layout is in place, but no feature works yet.
-> Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
+> Hanger is at an early stage. It can run agent sessions on one Mac. Sharing simulators and using several
+> Macs come next. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
 
 ## Why
 
@@ -32,6 +32,28 @@ network or Tailscale.
 | `hanger` | Command-line tool |
 | `HangerMCP` | MCP server for agents |
 | `hanger-shim` | Stands in for `xcrun` and `xcodebuild` inside a session |
+
+## Using sessions
+
+```sh
+swift build -c release
+.build/release/hanger daemon install        # start hangerd now and at every login
+.build/release/hanger session new --agent claude --repo ~/src/my-app
+```
+
+Press Control-] to detach. The agent keeps running, and any terminal on this Mac can pick it up again.
+
+```sh
+hanger session list
+hanger session attach 1a2b                  # the start of an ID is enough
+hanger session stop 1a2b
+hanger session new --agent codex --continue # resume the latest conversation
+```
+
+- Agents start through your login shell (zsh or bash), so they are found on your usual `PATH`. For one that is
+  not, pass `--executable`.
+- Sessions end when `hangerd` stops. Use `--continue` or `--resume` to pick the conversation up again.
+- Keep `hangerd` next to `hanger`, and run `hanger daemon install` again after moving them.
 
 ## Development
 
