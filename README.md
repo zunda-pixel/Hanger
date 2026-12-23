@@ -67,10 +67,11 @@ Run this on one Mac. It prints a code that works once, for ten minutes.
 hanger host invite
 ```
 
-Then run this on the other one, with the first Mac's name or address:
+Then run this on the other one, with the first Mac's name:
 
 ```sh
-hanger host pair mac-studio.local XXXX-XXXX-XXXX-XXXX
+hanger host nearby                          # Macs on this network that can be paired
+hanger host pair "Mac Studio" XXXX-XXXX-XXXX-XXXX
 hanger host list
 hanger host remove "Mac Studio"             # run it on both Macs
 ```
@@ -80,8 +81,10 @@ hanger host remove "Mac Studio"             # run it on both Macs
   `hangerd`'s own directory, which only you can read.
 - `hangerd` listens on port 7423, or the `HANGER_PORT` set when you ran `hanger daemon install`, only while an invitation is open or a Mac is paired. It
   turns away addresses outside the local network and Tailscale.
+- Macs on the same network find each other with Bonjour, even after an address changes. While `hangerd`
+  listens, anyone on the network can see the Mac's name and that it runs Hanger.
 - For Macs on different networks, install [Tailscale](https://tailscale.com) on both, and use the name or
-  the 100.x address it gives them.
+  the 100.x address it gives them: `hanger host pair mac-studio.tail1234.ts.net XXXX-…`.
 
 ## Sharing simulators
 

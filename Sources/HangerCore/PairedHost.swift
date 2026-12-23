@@ -29,6 +29,27 @@ public struct HostStatus: Codable, Sendable, Equatable {
   }
 }
 
+public struct NearbyHost: Codable, Sendable, Identifiable, Equatable {
+  public let id: String
+  public var name: String
+  public var isPaired: Bool
+
+  public init(
+    id: String,
+    name: String,
+    isPaired: Bool
+  ) {
+    self.id = id
+    self.name = name
+    self.isPaired = isPaired
+  }
+}
+
+public enum PairingTarget: Codable, Sendable, Equatable {
+  case address(HostAddress)
+  case nearby(id: String)
+}
+
 public struct HostAddress: Codable, Sendable, Equatable, CustomStringConvertible {
   public static let defaultPort: UInt16 = 7423
   public static let portVariable = "HANGER_PORT"
@@ -74,15 +95,18 @@ public struct HostAddress: Codable, Sendable, Equatable, CustomStringConvertible
 }
 
 public struct Invitation: Codable, Sendable, Equatable {
+  public let hostName: String
   public let code: PairingCode
   public let port: UInt16
   public let expiresAt: Date
 
   public init(
+    hostName: String,
     code: PairingCode,
     port: UInt16,
     expiresAt: Date
   ) {
+    self.hostName = hostName
     self.code = code
     self.port = port
     self.expiresAt = expiresAt

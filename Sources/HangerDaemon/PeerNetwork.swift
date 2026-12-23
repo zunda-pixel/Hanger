@@ -15,6 +15,12 @@ enum PeerNetwork {
     }
   }
 
+  static func name(of host: NWEndpoint.Host) -> String {
+    let name = "\(host)"
+    guard case .ipv4 = host else { return name }
+    return String(name.prefix { $0 != "%" })
+  }
+
   static func isLiteral(_ name: String) -> Bool {
     IPv4Address(name) != nil || IPv6Address(name) != nil
   }

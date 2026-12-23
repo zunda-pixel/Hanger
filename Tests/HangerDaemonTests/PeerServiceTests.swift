@@ -24,7 +24,7 @@ import Testing
       let paths = HangerPaths(root: root)
       let service = PeerService(
         paths: paths, name: name, port: 0, invitationLifetime: invitationLifetime,
-        listenerCheckInterval: .milliseconds(50))
+        listenerCheckInterval: .milliseconds(50), usesBonjour: false)
       macs.append(Mac(service: service, paths: paths, task: Task { await service.run() }))
     }
     let result: Result<Void, any Error>
@@ -45,7 +45,7 @@ import Testing
     try await withMacs("A", "B\u{1B}[31m") { macs in
       let (a, b) = (macs[0].service, macs[1].service)
       let invitation = try await b.invite()
-      let host = try await a.pair(with: address(invitation), code: invitation.code)
+      let host = try await a.pair(with: .address(address(invitation)), code: invitation.code)
       // Names come from the other Mac, so they must not be able to control the terminal.
       #expect(host.name == "B[31m")
       #expect(await a.hosts().map(\.isReachable) == [true])
@@ -57,7 +57,8 @@ import Testing
           atPath: file.path(percentEncoded: false))
         #expect(attributes[.posixPermissions] as? Int == 0o600)
       }
-      let reopened = PeerService(paths: macs[0].paths, name: "A", port: 0)
+      let reopened = PeerService(
+        paths: macs[0].paths, name: "A", port: 0, invitationLifetime: 60, usesBonjour: false)
       try await reopened.open()
       #expect(await reopened.hosts().map(\.isReachable) == [true])
     }
@@ -66,9 +67,9 @@ import Testing
   @Test func aCodeWorksOnce() async throws {
     try await withMacs("A", "B", "C") { macs in
       let invitation = try await macs[1].service.invite()
-      _ = try await macs[0].service.pair(with: address(invitation), code: invitation.code)
+      _ = try await macs[0].service.pair(with: .address(address(invitation)), code: invitation.code)
       await #expect(throws: (any Error).self) {
-        try await macs[2].service.pair(with: address(invitation), code: invitation.code)
+        try await macs[2].service.pair(with: .address(address(invitation)), code: invitation.code)
       }
       #expect(await macs[1].service.hosts().count == 1)
       #expect(await macs[2].service.hosts().isEmpty)
@@ -79,10 +80,10 @@ import Testing
     try await withMacs("A", "B") { macs in
       let invitation = try await macs[1].service.invite()
       await #expect(throws: PeerError.wrongCode) {
-        try await macs[0].service.pair(with: address(invitation), code: PairingCode())
+        try await macs[0].service.pair(with: .address(address(invitation)), code: PairingCode())
       }
       #expect(await macs[1].service.hosts().isEmpty)
-      _ = try await macs[0].service.pair(with: address(invitation), code: invitation.code)
+      _ = try await macs[0].service.pair(with: .address(address(invitation)), code: invitation.code)
     }
   }
 
@@ -90,7 +91,7 @@ import Testing
     try await withMacs(invitationLifetime: 0, "A", "B") { macs in
       let invitation = try await macs[1].service.invite()
       await #expect(throws: (any Error).self) {
-        try await macs[0].service.pair(with: address(invitation), code: invitation.code)
+        try await macs[0].service.pair(with: .address(address(invitation)), code: invitation.code)
       }
       #expect(await macs[1].service.hosts().isEmpty)
     }
@@ -100,7 +101,7 @@ import Testing
     try await withMacs("A", "B") { macs in
       let (a, b) = (macs[0].service, macs[1].service)
       let invitation = try await b.invite()
-      _ = try await a.pair(with: address(invitation), code: invitation.code)
+      _ = try await a.pair(with: .address(address(invitation)), code: invitation.code)
       let host = try #require(await b.hosts().first?.host)
       _ = try await b.remove(host.id)
       #expect(await a.hosts().map(\.isReachable) == [false])
@@ -129,7 +130,7 @@ import Testing
       try await waitUntilClosed(address(unused))
 
       let invitation = try await b.invite()
-      _ = try await a.pair(with: address(invitation), code: invitation.code)
+      _ = try await a.pair(with: .address(address(invitation)), code: invitation.code)
       try await Task.sleep(for: .seconds(1.2))
       #expect(await isListening(at: address(invitation)))
       let host = try #require(await b.hosts().first?.host)
@@ -154,7 +155,7 @@ import Testing
       #expect(macs[1].service.connectionCount == 32)
       strangers.forEach { $0.cancel() }
       while macs[1].service.connectionCount > 0 { try await Task.sleep(for: .milliseconds(20)) }
-      _ = try await macs[0].service.pair(with: address(invitation), code: invitation.code)
+      _ = try await macs[0].service.pair(with: .address(address(invitation)), code: invitation.code)
     }
   }
 
@@ -181,7 +182,7 @@ import Testing
     try await withMacs("A", "B") { macs in
       let (a, b) = (macs[0].service, macs[1].service)
       let invitation = try await b.invite()
-      _ = try await a.pair(with: address(invitation), code: invitation.code)
+      _ = try await a.pair(with: .address(address(invitation)), code: invitation.code)
       let host = try #require(await b.hosts().first?.host)
       try await b.store(
         PairedHost(
@@ -195,7 +196,8 @@ import Testing
   @Test func namesTheFileThatCannotBeRead() async throws {
     try await withMacs("A") { macs in
       try Data("{".utf8).write(to: macs[0].paths.hosts)
-      let service = PeerService(paths: macs[0].paths, name: "A", port: 0)
+      let service = PeerService(
+        paths: macs[0].paths, name: "A", port: 0, invitationLifetime: 60, usesBonjour: false)
       let error = await #expect(throws: PeerError.self) { try await service.open() }
       #expect(error?.description.contains("hosts.json could not be read") == true)
     }
@@ -205,9 +207,14 @@ import Testing
     try await withMacs("A") { macs in
       let invitation = try await macs[0].service.invite()
       await #expect(throws: PeerError.isThisMac) {
-        try await macs[0].service.pair(with: address(invitation), code: invitation.code)
+        try await macs[0].service.pair(with: .address(address(invitation)), code: invitation.code)
       }
     }
+  }
+
+  @Test func remembersIPv4AddressesWithoutTheirInterface() {
+    #expect(PeerNetwork.name(of: "192.168.0.2%lo0") == "192.168.0.2")
+    #expect(PeerNetwork.name(of: "fe80::1%lo0") == "fe80::1%lo0")
   }
 
   @Test func aProofIsBoundToBothCertificatesAndTheRole() {

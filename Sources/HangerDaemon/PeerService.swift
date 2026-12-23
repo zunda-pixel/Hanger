@@ -13,11 +13,20 @@ struct PeerError: Error, Equatable, CustomStringConvertible {
   static let isThisMac = Self(description: "That address is this Mac itself.")
   static let notPaired = Self(description: "The Macs are not paired.")
   static let timedOut = Self(description: "The other Mac did not answer in time.")
-  static func unknownHost(_ id: String) -> Self { Self(description: "No paired Mac has the ID \(id).") }
-  static func isPublic(_ address: HostAddress) -> Self {
+  static let notNearby = Self(
+    description: "That Mac is no longer on the local network. Run `hanger host invite` on it again.")
+  static func cannotBrowse(_ error: any Error) -> Self {
     Self(
       description: """
-        \(address) is not on the local network or Tailscale. Use the Mac's .local name, or its \
+        Could not look for Macs on the local network. Check that hangerd is allowed in System \
+        Settings > Privacy & Security > Local Network, or pair by address. (\(error))
+        """)
+  }
+  static func unknownHost(_ id: String) -> Self { Self(description: "No paired Mac has the ID \(id).") }
+  static func isPublic(_ target: String) -> Self {
+    Self(
+      description: """
+        \(target) is not on the local network or Tailscale. Use the Mac's .local name, or its \
         Tailscale name.
         """)
   }
@@ -32,12 +41,12 @@ struct PeerError: Error, Equatable, CustomStringConvertible {
         """)
   }
   static func unreachable(
-    _ address: HostAddress,
+    _ target: String,
     _ error: any Error
   ) -> Self {
     Self(
       description: """
-        Could not connect to \(address). Check the address, and that `hanger host invite` is \
+        Could not connect to \(target). Check the address, and that `hanger host invite` is \
         waiting there. (\(error))
         """)
   }
@@ -83,12 +92,15 @@ public actor PeerService {
   private let requestedPort: UInt16
   private let invitationLifetime: TimeInterval
   private let listenerCheckInterval: Duration
+  private let usesBonjour: Bool
   private let admission = Mutex(Admission())
   private let incoming = AsyncStream.makeStream(of: NWConnection.self)
   private var loadedIdentity: HostIdentity?
   private var listening: Task<Listening, any Error>?
   private var closing: Task<Void, Never>?
   private var listenerUses = 0
+  private var browserUses = 0
+  private var nearby: NearbyHosts?
 
   public init(
     paths: HangerPaths,
@@ -105,13 +117,15 @@ public actor PeerService {
     name: String,
     port: UInt16,
     invitationLifetime: TimeInterval,
-    listenerCheckInterval: Duration = .seconds(10)
+    listenerCheckInterval: Duration = .seconds(10),
+    usesBonjour: Bool = true
   ) {
     self.paths = paths
     self.name = Self.printable(name)
     requestedPort = port
     self.invitationLifetime = invitationLifetime
     self.listenerCheckInterval = listenerCheckInterval
+    self.usesBonjour = usesBonjour
   }
 
   func open() throws {
@@ -128,6 +142,7 @@ public actor PeerService {
       group.cancelAll()
     }
     stopListening()
+    stopBrowsing()
   }
 
   func invite() async throws -> Invitation {
@@ -135,35 +150,48 @@ public actor PeerService {
     defer { finishUsingListener() }
     let port = try await listen()
     let invitation = Invitation(
-      code: PairingCode(), port: port, expiresAt: Date().addingTimeInterval(invitationLifetime))
+      hostName: name, code: PairingCode(), port: port, expiresAt: Date().addingTimeInterval(invitationLifetime))
     admission.withLock { $0.invitation = invitation }
     return invitation
   }
 
   func pair(
-    with address: HostAddress,
+    with target: PairingTarget,
     code: PairingCode
   ) async throws -> PairedHost {
     let identity = try identity()
     listenerUses += 1
     defer { finishUsingListener() }
     let port = try await listen()
+    let endpoint: NWEndpoint
+    let expected: String?
+    let targetName: String
+    let usesIPv4: Bool
+    switch target {
+    case .address(let address):
+      (endpoint, expected, targetName) = (Self.endpoint(address), nil, address.description)
+      usesIPv4 = !PeerNetwork.isLiteral(address.name)
+    case .nearby(let id):
+      guard let found = try await browse()?.find(id) else { throw PeerError.notNearby }
+      (endpoint, expected, targetName) = (found.endpoint, id, Self.printable(found.name))
+      usesIPv4 = true
+    }
     return try await withDeadline(Self.requestDeadline) { [self] in
       let connection = NWConnection(
-        to: Self.endpoint(address),
+        to: endpoint,
         using: try PeerNetwork.parameters(
-          identity: identity, isServer: false, usesIPv4: !PeerNetwork.isLiteral(address.name)
-        ) { _ in true })
+          identity: identity, isServer: false, usesIPv4: usesIPv4
+        ) { expected == nil || $0 == expected })
       let frames = FrameConnection(connection)
       defer { frames.cancel() }
       do {
         try await frames.start()
       } catch {
-        throw PeerError.unreachable(address, error)
+        throw PeerError.unreachable(targetName, error)
       }
-      guard connection.currentPath?.remoteEndpoint.map(PeerNetwork.isAllowed) == true else {
-        throw PeerError.isPublic(address)
-      }
+      guard let remote = connection.currentPath?.remoteEndpoint, PeerNetwork.isAllowed(remote),
+        case .hostPort(let remoteHost, let remotePort) = remote
+      else { throw PeerError.isPublic(targetName) }
       guard let fingerprint = PeerNetwork.peerFingerprint(of: connection) else {
         throw PeerError.notPaired
       }
@@ -182,9 +210,14 @@ public actor PeerService {
       }
       switch response {
       case .paired(let name, let answer):
-        guard proof.isValid(answer, of: .inviter, name: name, port: address.port) else {
+        guard proof.isValid(answer, of: .inviter, name: name, port: remotePort.rawValue) else {
           throw PeerError.wrongCode
         }
+        let address =
+          switch target {
+          case .address(let address): address
+          case .nearby: HostAddress(name: PeerNetwork.name(of: remoteHost), port: remotePort.rawValue)
+          }
         let host = PairedHost(id: fingerprint, name: Self.printable(name), address: address)
         try await store(host)
         return host
@@ -204,6 +237,26 @@ public actor PeerService {
       for await status in group { statuses.append(status) }
       return statuses.sorted { $0.0 < $1.0 }.map(\.1)
     }
+  }
+
+  func nearbyHosts() async throws -> [NearbyHost] {
+    browserUses += 1
+    defer {
+      browserUses -= 1
+      stopBrowsingIfUnused()
+    }
+    let own = try identity().fingerprint
+    let found = try await browse()?.settled() ?? [:]
+    let paired = Set(admission.withLock(\.hosts).map(\.id))
+    return found.filter { $0.key != own }
+      .map { NearbyHost(id: $0, name: Self.printable($1.name), isPaired: paired.contains($0)) }
+      .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+  }
+
+  @discardableResult
+  private func browse() -> NearbyHosts? {
+    if usesBonjour, nearby == nil { nearby = NearbyHosts() }
+    return nearby
   }
 
   func remove(_ id: String) throws -> PairedHost {
@@ -228,12 +281,28 @@ public actor PeerService {
     _ request: PeerRequest,
     to host: PairedHost
   ) async throws -> PeerResponse {
+    if let found = nearby?[host.id] {
+      do {
+        return try await self.request(request, to: host, at: found.endpoint, usesIPv4: true)
+      } catch {
+      }
+    }
+    return try await self.request(
+      request, to: host, at: Self.endpoint(host.address),
+      usesIPv4: !PeerNetwork.isLiteral(host.address.name))
+  }
+
+  private func request(
+    _ request: PeerRequest,
+    to host: PairedHost,
+    at endpoint: NWEndpoint,
+    usesIPv4: Bool
+  ) async throws -> PeerResponse {
     let parameters = try PeerNetwork.parameters(
-      identity: identity(), isServer: false, usesIPv4: !PeerNetwork.isLiteral(host.address.name)
+      identity: identity(), isServer: false, usesIPv4: usesIPv4
     ) { $0 == host.id }
     return try await withDeadline(.seconds(3)) {
-      let connection = FrameConnection(
-        NWConnection(to: Self.endpoint(host.address), using: parameters))
+      let connection = FrameConnection(NWConnection(to: endpoint, using: parameters))
       defer { connection.cancel() }
       try await connection.start()
       try await connection.send(request)
@@ -295,7 +364,7 @@ public actor PeerService {
     try store(
       PairedHost(
         id: fingerprint, name: Self.printable(request.name),
-        address: HostAddress(name: "\(remote)", port: request.port)))
+        address: HostAddress(name: PeerNetwork.name(of: remote), port: request.port)))
     admission.withLock { $0.invitation = nil }
     return .paired(
       name: name, proof: proof.proof(of: .inviter, name: name, port: invitation.port))
@@ -307,9 +376,9 @@ public actor PeerService {
   ) throws {
     guard case .hostPort(let remote, _) = endpoint,
       var host = admission.withLock({ $0.hosts.first { $0.id == fingerprint } }),
-      PeerNetwork.isLiteral(host.address.name), host.address.name != "\(remote)"
+      PeerNetwork.isLiteral(host.address.name), host.address.name != PeerNetwork.name(of: remote)
     else { return }
-    host.address.name = "\(remote)"
+    host.address.name = PeerNetwork.name(of: remote)
     try store(host)
   }
 
@@ -338,13 +407,15 @@ public actor PeerService {
   private func keepListening() async {
     while !Task.isCancelled {
       if isListenerNeeded {
+        if nearby?.failure != nil { stopBrowsing() }
+        browse()
         do {
           _ = try await listen()
         } catch {
           FileHandle.standardError.write(Data("\(error)\n".utf8))
         }
       } else {
-        stopListening()
+        stopListeningIfUnused()
       }
       try? await Task.sleep(for: listenerCheckInterval)
     }
@@ -361,6 +432,7 @@ public actor PeerService {
 
   private func stopListeningIfUnused() {
     if !isListenerNeeded { stopListening() }
+    stopBrowsingIfUnused()
   }
 
   private func listen() async throws -> UInt16 {
@@ -390,6 +462,9 @@ public actor PeerService {
     }
     let port = NWEndpoint.Port(rawValue: requestedPort) ?? .any
     let listener = try NWListener(using: parameters, on: port)
+    if usesBonjour {
+      listener.service = NearbyHosts.service(name: name, id: identity.fingerprint)
+    }
     listener.newConnectionHandler = { [weak self, incoming] connection in
       if PeerNetwork.isAllowed(connection.endpoint), self?.reserveConnection() == true {
         incoming.continuation.yield(connection)
@@ -424,6 +499,15 @@ public actor PeerService {
   private func forget(_ listener: NWListener) async {
     guard let task = listening, let current = try? await task.value else { return }
     if current.listener === listener, listening == task { stopListening() }
+  }
+
+  private func stopBrowsingIfUnused() {
+    if !isListenerNeeded && browserUses == 0 { stopBrowsing() }
+  }
+
+  private func stopBrowsing() {
+    nearby?.stop()
+    nearby = nil
   }
 
   private func stopListening() {
