@@ -134,7 +134,7 @@ Open `App/Hanger.xcodeproj` in Xcode and run it. The first time, Xcode asks whet
 plug-in, which generates its version information. `hangerd` has to be running already.
 
 - The sidebar lists this Mac and the paired ones with their load, and the sessions on each.
-- Select a session to use its terminal. It stays attached only while you look at it, and keeps running either way.
+- Select a session to use its terminal. Choosing something else detaches, and the session keeps running.
 - Session > Stop Session… ends the agent.
 
 ## Sharing simulators

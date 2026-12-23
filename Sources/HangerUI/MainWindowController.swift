@@ -73,6 +73,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     switch state {
     case .loading:
       show(title: "Looking for Macs…", message: "")
+    case .failed where content.current is SessionViewController:
+      window?.subtitle = "Can't Reach Hanger"
     case .failed(let message):
       show(title: "Can't Reach Hanger", message: message)
     case .loaded(let hosts):

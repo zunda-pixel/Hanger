@@ -78,7 +78,7 @@ import Testing
     until condition: () -> Bool
   ) async throws {
     let deadline = ContinuousClock.now + .seconds(10)
-    while !condition(), .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    while !condition(), .now < deadline { try await Task.sleep(for: .milliseconds(1)) }
     #expect(condition(), comment)
   }
 
@@ -121,6 +121,21 @@ import Testing
       terminal.send(data: ArraySlice("\r".utf8))
       try await wait("new size") { text(terminal).contains("\(second.rows) \(second.cols)") }
       controller.connection.close()
+    }
+  }
+
+  @Test func showsTheExitWhileInputIsStillBeingSent() async throws {
+    try await withDaemon { client in
+      for _ in 0..<5 {
+        let session = try await start("head -c 3000000 /dev/zero | tr '\\0' x; exit 3", on: client)
+        let (controller, _) = try show(session, on: client)
+        try await wait("exit") {
+          controller.connection.send(Data("a".utf8))
+          return controller.view.descendant(NSButton.self)?.isHidden == false
+            || controller.view.visibleTexts.contains("The session exited (3).")
+        }
+        #expect(controller.view.visibleTexts.contains("The session exited (3)."))
+      }
     }
   }
 

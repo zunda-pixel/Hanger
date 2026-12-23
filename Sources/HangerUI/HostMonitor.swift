@@ -20,6 +20,7 @@ final class HostMonitor {
 
   @ObservationIgnored private let interval: Duration
   @ObservationIgnored private let load: @Sendable () async throws -> [HostOverview]
+  @ObservationIgnored private var known: [HostOverview] = []
   @ObservationIgnored private var polling: Task<Void, Never>?
 
   init(
@@ -59,7 +60,9 @@ final class HostMonitor {
   func refresh() async {
     let new: State
     do {
-      new = .loaded(keepingSessions(in: try await load()))
+      let hosts = keepingSessions(in: try await load())
+      if !Task.isCancelled { known = hosts }
+      new = .loaded(hosts)
     } catch {
       new = .failed("\(error)")
     }
@@ -67,8 +70,7 @@ final class HostMonitor {
   }
 
   private func keepingSessions(in new: [HostOverview]) -> [HostOverview] {
-    let known = hosts
-    return new.map { host in
+    new.map { host in
       var host = host
       host.sessions =
         host.sessions

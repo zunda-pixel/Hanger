@@ -182,6 +182,35 @@ import Testing
     #expect(monitor.hosts.first?.sessions == [])
   }
 
+  @Test func keepsTheOpenSessionThroughAFailure() async throws {
+    let session = Session(agent: .claude, workingDirectory: "/src/app")
+    let hosts = Hosts([overview(studio, resources(), [session])])
+    let monitor = HostMonitor { try await hosts.read() }
+    let controller = window(for: monitor)
+    await monitor.refresh()
+    controller.show(monitor.state)
+    let table = try table(in: controller)
+    table.selectRowIndexes([1], byExtendingSelection: false)
+    let split = try #require(controller.contentViewController as? NSSplitViewController)
+    let content = try #require(split.splitViewItems.last?.viewController as? ContentViewController)
+    let open = try #require(content.current as? SessionViewController)
+
+    await hosts.fail()
+    await monitor.refresh()
+    controller.show(monitor.state)
+    #expect(content.current === open)
+    #expect(controller.window?.subtitle == "Can't Reach Hanger")
+
+    await hosts.set([
+      HostOverview(resources: HostResources(host: studio, isReachable: false, resources: nil))
+    ])
+    await monitor.refresh()
+    controller.show(monitor.state)
+    #expect(content.current === open)
+    #expect(table.selectedRow == 1)
+    #expect(controller.window?.subtitle == "Claude Code · Working")
+  }
+
   @Test func looksAgainOnlyWhileActive() async throws {
     let hosts = Hosts([])
     let monitor = HostMonitor(interval: .milliseconds(10)) { await hosts.value }
@@ -202,6 +231,7 @@ import Testing
 private actor Hosts {
   private var hosts: [HostOverview]
   private(set) var readCount = 0
+  private var fails = false
 
   init(_ hosts: [HostOverview]) { self.hosts = hosts }
 
@@ -210,5 +240,15 @@ private actor Hosts {
     return hosts
   }
 
-  func set(_ hosts: [HostOverview]) { self.hosts = hosts }
+  func set(_ hosts: [HostOverview]) {
+    self.hosts = hosts
+    fails = false
+  }
+
+  func fail() { fails = true }
+
+  func read() throws -> [HostOverview] {
+    if fails { throw CancellationError() }
+    return hosts
+  }
 }

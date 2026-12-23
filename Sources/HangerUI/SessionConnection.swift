@@ -46,10 +46,9 @@ final class SessionConnection {
       let status: Status
       do {
         let attached = try await client.attach(to: id, size: size)
-        defer { attached.detach() }
-        try Task.checkCancellation()
+        guard !Task.isCancelled else { return attached.detach() }
         self?.onStatus(.attached)
-        let code = try await Self.relay(stream, to: attached) { self?.onOutput($0) }
+        let code = await Self.relay(stream, to: attached) { self?.onOutput($0) }
         status = code.map(Status.exited) ?? .disconnected("The connection was lost.")
       } catch {
         status = .disconnected("\(error)")
@@ -78,28 +77,27 @@ final class SessionConnection {
     _ commands: AsyncStream<Command>,
     to attached: AttachedSession,
     onOutput: @escaping @MainActor (Data) -> Void
-  ) async throws -> Int32? {
-    try await withThrowingTaskGroup(of: Int32?.self) { group in
-      group.addTask {
-        for await command in commands {
-          switch command {
-          case .input(let data): try await attached.send(data)
-          case .resize(let size): try await attached.resize(size)
-          }
-        }
-        return nil
+  ) async -> Int32? {
+    async let _: Void = send(commands, to: attached)
+    defer { attached.detach() }
+    while let event = try? await attached.nextEvent() {
+      switch event {
+      case .output(let data): onOutput(data)
+      case .exited(let code): return code
       }
-      group.addTask {
-        while let event = try await attached.nextEvent() {
-          switch event {
-          case .output(let data): await onOutput(data)
-          case .exited(let code): return code
-          }
-        }
-        return nil
+    }
+    return nil
+  }
+
+  private nonisolated static func send(
+    _ commands: AsyncStream<Command>,
+    to attached: AttachedSession
+  ) async {
+    for await command in commands {
+      switch command {
+      case .input(let data): try? await attached.send(data)
+      case .resize(let size): try? await attached.resize(size)
       }
-      defer { group.cancelAll() }
-      return try await group.next() ?? nil
     }
   }
 }
