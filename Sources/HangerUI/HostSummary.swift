@@ -35,7 +35,9 @@ struct HostSummary: Equatable, Identifiable {
     id = host.host?.id ?? Self.localID
     name = host.host?.name ?? "This Mac"
     guard let resources = host.resources else {
-      status = host.isReachable ? "Load unknown. Update Hanger on this Mac." : "Offline"
+      status =
+        host.isReachable
+        ? "Did not report its load. Update Hanger on \(name) if it is older." : "Offline"
       load = nil
       return
     }

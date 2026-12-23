@@ -11,14 +11,17 @@ final class HostMonitor {
     case failed(String)
   }
 
-  private static let interval: Duration = .seconds(3)
-
   private(set) var state = State.loading
 
+  @ObservationIgnored private let interval: Duration
   @ObservationIgnored private let load: @Sendable () async throws -> [HostResources]
   @ObservationIgnored private var polling: Task<Void, Never>?
 
-  init(load: @escaping @Sendable () async throws -> [HostResources]) {
+  init(
+    interval: Duration = .seconds(3),
+    load: @escaping @Sendable () async throws -> [HostResources]
+  ) {
+    self.interval = interval
     self.load = load
   }
 
@@ -53,7 +56,7 @@ final class HostMonitor {
   private static func poll(_ monitor: () -> HostMonitor?) async {
     while !Task.isCancelled, let current = monitor() {
       await current.refresh()
-      try? await Task.sleep(for: interval)
+      try? await Task.sleep(for: current.interval)
     }
   }
 }

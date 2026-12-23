@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private lazy var window = MainWindowController(monitor: HostMonitor(client: DaemonClient()))
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    window.window?.setFrameAutosaveName("Main")
     window.showWindow(nil)
   }
 

@@ -5,7 +5,7 @@ final class HostListViewController: NSViewController {
   private var hosts: [HostSummary] = []
   private var isReloading = false
 
-  var onSelect: (String?) -> Void = { _ in }
+  var onSelect: (String) -> Void = { _ in }
 
   override func loadView() {
     table.style = .sourceList
@@ -24,9 +24,11 @@ final class HostListViewController: NSViewController {
     view = scroll
   }
 
-  func show(_ new: [HostSummary]) {
+  func show(
+    _ new: [HostSummary],
+    selecting selected: String?
+  ) {
     let old = hosts
-    let selected = selectedID
     hosts = new
     if old.map(\.id) == new.map(\.id) {
       for (row, host) in new.enumerated() where host != old[row] {
@@ -42,7 +44,7 @@ final class HostListViewController: NSViewController {
       table.selectRowIndexes([row], byExtendingSelection: false)
     }
     isReloading = false
-    if selectedID != selected { onSelect(selectedID) }
+    if let selectedID, selectedID != selected { onSelect(selectedID) }
   }
 
   private var selectedID: String? {
@@ -65,6 +67,6 @@ extension HostListViewController: NSTableViewDataSource, NSTableViewDelegate {
   }
 
   func tableViewSelectionDidChange(_ notification: Notification) {
-    if !isReloading { onSelect(selectedID) }
+    if !isReloading, let selectedID { onSelect(selectedID) }
   }
 }

@@ -25,7 +25,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     window.toolbar = NSToolbar()
     window.setContentSize(NSSize(width: 820, height: 520))
     window.center()
-    window.setFrameAutosaveName("Main")
     super.init(window: window)
     window.delegate = self
 
@@ -57,13 +56,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     list.loadViewIfNeeded()
     switch state {
     case .loading:
-      list.show([])
+      list.show([], selecting: selectedID)
       detail.show(title: "Looking for Macs…", message: "")
     case .failed(let message):
-      list.show([])
+      list.show([], selecting: selectedID)
       detail.show(title: "Can't Reach Hanger", message: message)
     case .loaded(let hosts):
-      list.show(hosts.map(HostSummary.init))
+      list.show(hosts.map(HostSummary.init), selecting: selectedID)
       showSelection()
     }
   }

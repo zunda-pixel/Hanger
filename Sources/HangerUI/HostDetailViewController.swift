@@ -14,6 +14,7 @@ final class HostDetailViewController: NSViewController {
   override func loadView() {
     name.font = .preferredFont(forTextStyle: .title1)
     name.lineBreakMode = .byTruncatingTail
+    name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     status.textColor = .secondaryLabelColor
     status.isSelectable = true
 
