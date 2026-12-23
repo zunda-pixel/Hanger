@@ -23,9 +23,10 @@ struct ActivityHook {
 
   static let common = [
     ActivityHook("SessionStart", matcher: "startup|resume|clear", .waiting),
-    ActivityHook("UserPromptSubmit", .running),
+    ActivityHook("UserPromptSubmit", .prompted),
     ActivityHook("PermissionRequest", .waiting),
     ActivityHook("PostToolUse", .running),
+    ActivityHook("SubagentStop", .running),
     ActivityHook("Stop", .waiting),
     ActivityHook("Interrupt", .waiting),
   ]
@@ -52,8 +53,7 @@ struct ClaudeProvider: AgentProvider {
       ActivityHook("PostToolUseFailure", .running),
       ActivityHook("PreToolUse", matcher: "AskUserQuestion|ExitPlanMode", .waiting),
       ActivityHook(
-        "Notification",
-        matcher: "permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog", .waiting),
+        "Notification", matcher: "idle_prompt|elicitation_dialog|elicitation_url_dialog", .waiting),
       ActivityHook("StopFailure", .waiting),
     ]
 
@@ -106,6 +106,9 @@ struct ClaudeProvider: AgentProvider {
 struct CodexProvider: AgentProvider {
   let executable = "codex"
 
+  private static let hooks =
+    ActivityHook.common + [ActivityHook("PreToolUse", matcher: "^request_user_input$", .waiting)]
+
   func resumeArguments(_ resume: Resume) -> [String] {
     switch resume {
     case .latest: ["resume", "--last"]
@@ -127,7 +130,7 @@ struct CodexProvider: AgentProvider {
 
   private func hooks(_ connection: HangerConnection) throws -> [String] {
     let executable = "'\(connection.command.replacing("'", with: #"'\''"#))'"
-    return try ActivityHook.common.map { hook in
+    return try Self.hooks.map { hook in
       let command = try Self.quoted("\(executable) hook \(hook.activity.rawValue)")
       let matcher = try hook.matcher.map { "matcher=\(try Self.quoted($0)), " } ?? ""
       let handler = #"{ type="command", command=\#(command), timeout=\#(ActivityHook.timeout) }"#

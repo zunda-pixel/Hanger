@@ -6,8 +6,22 @@ public enum AgentKind: String, Codable, Sendable, CaseIterable {
 }
 
 public enum AgentActivity: String, Codable, Sendable, CaseIterable {
+  case prompted
   case running
   case waiting
+}
+
+public struct ActivityReport: Codable, Sendable, Equatable {
+  public var activity: AgentActivity
+  public var subagentID: String?
+
+  public init(
+    _ activity: AgentActivity,
+    subagentID: String? = nil
+  ) {
+    self.activity = activity
+    self.subagentID = subagentID
+  }
 }
 
 public enum SessionState: Codable, Sendable, Equatable {

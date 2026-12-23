@@ -53,6 +53,7 @@ import Testing
       codex.contains(
         #"hooks.SessionStart=[{ matcher="startup|resume|clear", hooks=[{ type="command", command="'/a b/\"hanger' hook waiting", timeout=3 }] }]"#
       ))
+    #expect(codex.contains { $0.hasPrefix(#"hooks.PreToolUse=[{ matcher="^request_user_input$""#) })
     #expect(codex.suffix(2) == ["resume", "--last"])
     #expect(!codex.contains { $0.hasPrefix("hooks.") && $0.contains("ID") })
 

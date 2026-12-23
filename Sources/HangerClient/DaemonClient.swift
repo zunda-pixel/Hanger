@@ -39,10 +39,10 @@ public struct DaemonClient: Sendable {
 
   @discardableResult
   public func report(
-    _ activity: AgentActivity,
+    _ report: ActivityReport,
     for id: UUID
   ) async throws -> Session {
-    try await session(from: .reportActivity(sessionID: id, activity))
+    try await session(from: .reportActivity(sessionID: id, report))
   }
 
   public func sessions() async throws -> [Session] {
