@@ -18,9 +18,9 @@ struct HangerdCommand: AsyncParsableCommand {
       SessionShims(paths: paths, toolDirectory: $0.deletingLastPathComponent())
     }
     var port = HostAddress.defaultPort
-    if let text = ProcessInfo.processInfo.environment["HANGER_PORT"] {
+    if let text = ProcessInfo.processInfo.environment[HostAddress.portVariable] {
       guard let number = UInt16(text), number > 0 else {
-        throw ValidationError("HANGER_PORT must be a port number.")
+        throw ValidationError("\(HostAddress.portVariable) must be a port number.")
       }
       port = number
     }

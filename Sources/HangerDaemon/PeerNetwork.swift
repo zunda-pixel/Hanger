@@ -15,6 +15,10 @@ enum PeerNetwork {
     }
   }
 
+  static func isLiteral(_ name: String) -> Bool {
+    IPv4Address(name) != nil || IPv6Address(name) != nil
+  }
+
   private static func isPrivate(_ bytes: [UInt8]) -> Bool {
     switch (bytes[0], bytes[1]) {
     case (127, _), (10, _), (172, 16...31), (192, 168), (169, 254), (100, 64...127): true
@@ -25,6 +29,7 @@ enum PeerNetwork {
   static func parameters(
     identity: HostIdentity,
     isServer: Bool,
+    usesIPv4: Bool = false,
     admits: @escaping @Sendable (String) -> Bool
   ) throws -> NWParameters {
     guard let local = sec_identity_create(try identity.secIdentity()) else {
@@ -49,7 +54,12 @@ enum PeerNetwork {
     tcp.noDelay = true
     tcp.enableKeepalive = true
     tcp.connectionTimeout = 10
-    return NWParameters(tls: tls, tcp: tcp)
+    let parameters = NWParameters(tls: tls, tcp: tcp)
+    if usesIPv4 {
+      let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options
+      ip?.version = .v4
+    }
+    return parameters
   }
 
   static func peerFingerprint(of connection: NWConnection) -> String? {

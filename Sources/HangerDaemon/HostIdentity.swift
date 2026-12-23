@@ -44,8 +44,7 @@ struct HostIdentity: Sendable {
   }
 
   static func load(from paths: HangerPaths) throws -> HostIdentity {
-    if let data = try PrivateFile.read(paths.identity) {
-      let stored = try JSONDecoder().decode(Stored.self, from: data)
+    if let stored = try PrivateFile.decode(Stored.self, from: paths.identity) {
       return HostIdentity(certificate: stored.certificate, privateKey: stored.privateKey)
     }
     let identity = try HostIdentity()

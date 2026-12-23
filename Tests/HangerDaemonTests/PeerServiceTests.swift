@@ -23,7 +23,8 @@ import Testing
       try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
       let paths = HangerPaths(root: root)
       let service = PeerService(
-        paths: paths, name: name, port: 0, invitationLifetime: invitationLifetime)
+        paths: paths, name: name, port: 0, invitationLifetime: invitationLifetime,
+        listenerCheckInterval: .milliseconds(50))
       macs.append(Mac(service: service, paths: paths, task: Task { await service.run() }))
     }
     let result: Result<Void, any Error>
@@ -106,6 +107,97 @@ import Testing
       // An open invitation lets strangers connect, but only to pair.
       _ = try await b.invite()
       #expect(await a.hosts().map(\.isReachable) == [false])
+    }
+  }
+
+  private func isListening(at address: HostAddress) async -> Bool {
+    let port = NWEndpoint.Port(rawValue: address.port) ?? .any
+    let connection = FrameConnection(NWConnection(host: "127.0.0.1", port: port, using: .tcp))
+    defer { connection.cancel() }
+    return (try? await connection.start()) != nil
+  }
+
+  private func waitUntilClosed(_ address: HostAddress) async throws {
+    while await isListening(at: address) { try await Task.sleep(for: .milliseconds(20)) }
+  }
+
+  @Test func listensOnlyWhileInvitingOrPaired() async throws {
+    try await withMacs(invitationLifetime: 1, "A", "B") { macs in
+      let (a, b) = (macs[0].service, macs[1].service)
+      let unused = try await b.invite()
+      #expect(await isListening(at: address(unused)))
+      try await waitUntilClosed(address(unused))
+
+      let invitation = try await b.invite()
+      _ = try await a.pair(with: address(invitation), code: invitation.code)
+      try await Task.sleep(for: .seconds(1.2))
+      #expect(await isListening(at: address(invitation)))
+      let host = try #require(await b.hosts().first?.host)
+      #expect(await isListening(at: host.address))
+      _ = try await b.remove(host.id)
+      try await waitUntilClosed(address(invitation))
+      _ = try await b.invite()
+    }
+  }
+
+  @Test func strangersCannotUseUpConnections() async throws {
+    try await withMacs("A", "B") { macs in
+      let invitation = try await macs[1].service.invite()
+      let port = try #require(NWEndpoint.Port(rawValue: invitation.port))
+      // These connect without ever starting TLS.
+      let strangers = (0..<100).map { _ in
+        FrameConnection(NWConnection(host: "127.0.0.1", port: port, using: .tcp))
+      }
+      defer { strangers.forEach { $0.cancel() } }
+      for stranger in strangers { try? await stranger.start() }
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(macs[1].service.connectionCount == 32)
+      strangers.forEach { $0.cancel() }
+      while macs[1].service.connectionCount > 0 { try await Task.sleep(for: .milliseconds(20)) }
+      _ = try await macs[0].service.pair(with: address(invitation), code: invitation.code)
+    }
+  }
+
+  @Test func strangersCannotSendLargeMessages() async throws {
+    try await withMacs("B") { macs in
+      let invitation = try await macs[0].service.invite()
+      let port = try #require(NWEndpoint.Port(rawValue: invitation.port))
+      let parameters = try PeerNetwork.parameters(identity: HostIdentity(), isServer: false) { _ in
+        true
+      }
+      let connection = NWConnection(host: "127.0.0.1", port: port, using: parameters)
+      let stranger = FrameConnection(connection)
+      defer { stranger.cancel() }
+      try await stranger.start()
+      // Only the header, which promises 5000 bytes. It must be enough to be turned away.
+      connection.send(content: Data([0, 0, 0, 0x13, 0x88]), completion: .idempotent)
+      let start = ContinuousClock.now
+      _ = try? await stranger.receive()
+      #expect(ContinuousClock.now - start < .seconds(5))
+    }
+  }
+
+  @Test func findsAMacAgainAfterItsAddressChanged() async throws {
+    try await withMacs("A", "B") { macs in
+      let (a, b) = (macs[0].service, macs[1].service)
+      let invitation = try await b.invite()
+      _ = try await a.pair(with: address(invitation), code: invitation.code)
+      let host = try #require(await b.hosts().first?.host)
+      try await b.store(
+        PairedHost(
+          id: host.id, name: host.name,
+          address: HostAddress(name: "127.0.0.9", port: host.address.port)))
+      #expect(await a.hosts().map(\.isReachable) == [true])
+      #expect(await b.hosts().map(\.host) == [host])
+    }
+  }
+
+  @Test func namesTheFileThatCannotBeRead() async throws {
+    try await withMacs("A") { macs in
+      try Data("{".utf8).write(to: macs[0].paths.hosts)
+      let service = PeerService(paths: macs[0].paths, name: "A", port: 0)
+      let error = await #expect(throws: PeerError.self) { try await service.open() }
+      #expect(error?.description.contains("hosts.json could not be read") == true)
     }
   }
 

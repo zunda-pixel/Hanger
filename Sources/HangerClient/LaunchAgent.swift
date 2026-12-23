@@ -14,15 +14,18 @@ public struct LaunchAgent: Sendable {
   public let executable: URL
   public let paths: HangerPaths
   public let directory: URL
+  public let port: String?
 
   public init(
     executable: URL,
     paths: HangerPaths = HangerPaths(),
-    directory: URL = URL.libraryDirectory.appending(path: "LaunchAgents")
+    directory: URL = URL.libraryDirectory.appending(path: "LaunchAgents"),
+    port: String? = ProcessInfo.processInfo.environment[HostAddress.portVariable]
   ) {
     self.executable = executable
     self.paths = paths
     self.directory = directory
+    self.port = port
   }
 
   public var propertyListURL: URL { directory.appending(path: "\(Self.label).plist") }
@@ -30,11 +33,13 @@ public struct LaunchAgent: Sendable {
   public func propertyList() throws -> Data {
     let log = paths.logs.appending(path: "hangerd.log").path(percentEncoded: false)
     let root = paths.root.path(percentEncoded: false)
+    var environment = [HangerPaths.homeVariable: root]
+    environment[HostAddress.portVariable] = port
     return try PropertyListSerialization.data(
       fromPropertyList: [
         "Label": Self.label,
         "ProgramArguments": [executable.path(percentEncoded: false)],
-        "EnvironmentVariables": [HangerPaths.homeVariable: root],
+        "EnvironmentVariables": environment,
         "RunAtLoad": true,
         "KeepAlive": ["SuccessfulExit": false],
         "ProcessType": "Interactive",

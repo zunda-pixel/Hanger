@@ -10,6 +10,17 @@ enum PrivateFile {
     }
   }
 
+  static func decode<Value: Decodable>(
+    _ type: Value.Type,
+    from url: URL
+  ) throws -> Value? {
+    do {
+      return try read(url).map { try JSONDecoder().decode(type, from: $0) }
+    } catch {
+      throw PeerError.unreadable(url, error)
+    }
+  }
+
   static func write(
     _ data: Data,
     to url: URL

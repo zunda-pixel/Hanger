@@ -31,6 +31,7 @@ public struct HostStatus: Codable, Sendable, Equatable {
 
 public struct HostAddress: Codable, Sendable, Equatable, CustomStringConvertible {
   public static let defaultPort: UInt16 = 7423
+  public static let portVariable = "HANGER_PORT"
 
   public var name: String
   public var port: UInt16

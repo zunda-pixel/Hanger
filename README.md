@@ -78,7 +78,7 @@ hanger host remove "Mac Studio"             # run it on both Macs
 - **A paired Mac can run any command on the other one, as you.** Only pair Macs you own.
 - Macs talk over TLS, and each accepts only the certificates it saw while pairing. Their keys are in
   `hangerd`'s own directory, which only you can read.
-- `hangerd` listens on port 7423, or `HANGER_PORT`, only while an invitation is open or a Mac is paired. It
+- `hangerd` listens on port 7423, or the `HANGER_PORT` set when you ran `hanger daemon install`, only while an invitation is open or a Mac is paired. It
   turns away addresses outside the local network and Tailscale.
 - For Macs on different networks, install [Tailscale](https://tailscale.com) on both, and use the name or
   the 100.x address it gives them.
