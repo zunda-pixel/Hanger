@@ -123,7 +123,7 @@ import Testing
   }
 
   @Test func listensOnlyWhileInvitingOrPaired() async throws {
-    try await withMacs(invitationLifetime: 1, "A", "B") { macs in
+    try await withMacs(invitationLifetime: 3, "A", "B") { macs in
       let (a, b) = (macs[0].service, macs[1].service)
       let unused = try await b.invite()
       #expect(await isListening(at: address(unused)))
@@ -131,7 +131,7 @@ import Testing
 
       let invitation = try await b.invite()
       _ = try await a.pair(with: .address(address(invitation)), code: invitation.code)
-      try await Task.sleep(for: .seconds(1.2))
+      try await Task.sleep(for: .seconds(3.2))
       #expect(await isListening(at: address(invitation)))
       let host = try #require(await b.hosts().first?.host)
       #expect(await isListening(at: host.address))

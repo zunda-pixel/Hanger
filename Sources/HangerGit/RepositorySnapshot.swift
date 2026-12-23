@@ -6,6 +6,7 @@ public struct RepositorySnapshot: Sendable {
 
   public let repository: Repository
   public let subdirectory: String
+  public let missingPaths: [String]
   let commit: String
   private let scratch: URL
   private let store: Git
@@ -45,6 +46,12 @@ public struct RepositorySnapshot: Sendable {
       throw GitError(
         description: "\(path) is a shallow clone. Run `git fetch --unshallow` first.")
     }
+    guard
+      try await !top.succeeds("config", "--get-regexp", #"^remote\..*\.promisor$"#)
+    else {
+      throw GitError(
+        description: "\(path) is a partial clone. Clone it again without --filter first.")
+    }
     subdirectory = try await git("rev-parse", "--show-prefix")
 
     let roots = try await top("rev-list", "--max-parents=0", "HEAD").split(separator: "\n")
@@ -59,10 +66,9 @@ public struct RepositorySnapshot: Sendable {
       "init", "--quiet", "--bare", "--template=", "--object-format=\(format)",
       bare.path(percentEncoded: false))
     let objects = bare.appending(path: "objects", directoryHint: .isDirectory)
-    let information = objects.appending(path: "info", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: information, withIntermediateDirectories: true)
-    let source = try await top("rev-parse", "--path-format=absolute", "--git-path", "objects")
-    try Data((source + "\n").utf8).write(to: information.appending(path: "alternates"))
+    store = git.at(bare)
+    try await store.borrowObjects(
+      from: try await top("rev-parse", "--path-format=absolute", "--git-path", "objects"))
 
     let isolated = top.setting(["GIT_OBJECT_DIRECTORY": objects.path(percentEncoded: false)])
     let tree = try await isolated.workingTree(scratch: scratch)
@@ -70,7 +76,7 @@ public struct RepositorySnapshot: Sendable {
       "GIT_AUTHOR_NAME": "Hanger", "GIT_AUTHOR_EMAIL": "hanger@localhost",
       "GIT_COMMITTER_NAME": "Hanger", "GIT_COMMITTER_EMAIL": "hanger@localhost",
     ])("commit-tree", tree, "-p", "HEAD", "-m", "Hanger snapshot \(UUID().uuidString)")
-    store = git.at(bare)
+    missingPaths = try await isolated.gitlinks(in: tree)
     self.scratch = scratch
     try await store("update-ref", Self.reference, commit)
   }
@@ -101,6 +107,25 @@ public struct RepositorySnapshot: Sendable {
 }
 
 extension Git {
+  public func borrowObjects(from objects: String) async throws {
+    let path = try await self("rev-parse", "--path-format=absolute", "--git-path", "objects/info")
+    let information = URL(filePath: path, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: information, withIntermediateDirectories: true)
+    try Data((objects + "\n").utf8).write(to: information.appending(path: "alternates"))
+  }
+
+  public func nestedRepositories(in tree: String) async throws -> [String] {
+    try await gitlinks(in: tree).filter {
+      FileManager.default.fileExists(
+        atPath: directory.appending(path: "\($0)/.git").path(percentEncoded: false))
+    }
+  }
+
+  func gitlinks(in tree: String) async throws -> [String] {
+    try await self("ls-tree", "-r", "-z", "--format=%(objectmode) %(path)", tree)
+      .split(separator: "\0").filter { $0.hasPrefix("160000 ") }.map { String($0.dropFirst(7)) }
+  }
+
   public func workingTree(scratch: URL) async throws -> String {
     let index = scratch.appending(path: "index-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: index) }
@@ -109,7 +134,7 @@ extension Git {
       try FileManager.default.copyItem(at: URL(filePath: current), to: index)
     }
     let isolated = setting(["GIT_INDEX_FILE": index.path(percentEncoded: false)])
-    try await isolated("-c", "core.safecrlf=false", "add", "--all")
+    try await isolated("-c", "core.safecrlf=false", "-c", "core.splitIndex=false", "add", "--all")
     return try await isolated("write-tree")
   }
 }

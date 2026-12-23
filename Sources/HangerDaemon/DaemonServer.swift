@@ -155,6 +155,7 @@ public final class DaemonServer: Sendable {
       let status = DaemonStatus(version: HangerVersion.current, processID: getpid())
       try await connection.send(Response.status(status))
     case .createSession(let request):
+      try await workspaces.requireAvailable(request.workingDirectory)
       try await connection.send(Response.session(manager.create(request)))
     case .listSessions:
       try await connection.send(Response.sessions(manager.sessions))
@@ -187,6 +188,7 @@ public final class DaemonServer: Sendable {
     case .listCommits(let repository):
       try await connection.send(Response.commits(workspaces.tips(of: repository)))
     case .createWorkspace(let request):
+      try workspaces.validate(request)
       let bundle = try await workspaces.receiveUpload(from: connection)
       defer { try? FileManager.default.removeItem(at: bundle) }
       try await connection.send(Response.workspace(workspaces.create(request, from: bundle)))

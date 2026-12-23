@@ -425,9 +425,10 @@ import Testing
           try await client.createWorkspace(invalid, from: bundle)
         }
       }
-      let uploads = try FileManager.default.contentsOfDirectory(
-        atPath: far.paths.uploads.path(percentEncoded: false))
-      #expect(uploads.isEmpty)
+      // It is turned away before any of it is stored.
+      #expect(
+        !FileManager.default.fileExists(
+          atPath: far.paths.uploads.path(percentEncoded: false)))
       #expect(try await near.on(host.id).workspaces().isEmpty)
     }
   }

@@ -73,9 +73,11 @@ struct SessionCommand: AsyncParsableCommand {
       if path.count > 1, path.hasSuffix("/") { path.removeLast() }
       var copy: Workspace?
       if let workspace {
-        path = try WorkspaceTable.find(workspace, in: try await client.workspaces()).path
+        path = try WorkspaceTable.find(workspace, in: try await client.workspaces()).directory
       } else if sendsCopy {
-        (copy, path) = try await WorkspaceTable.send(directory, branch: branch, to: client)
+        let sent = try await WorkspaceTable.send(directory, branch: branch, to: client)
+        copy = sent
+        path = sent.directory
       }
       let session: Session
       do {

@@ -79,22 +79,24 @@ enum WorkspaceTable {
     _ directory: URL,
     branch: String?,
     to client: DaemonClient
-  ) async throws -> (Workspace, path: String) {
+  ) async throws -> Workspace {
     try await RepositorySnapshot.withSnapshot(of: directory) { snapshot in
+      if !snapshot.missingPaths.isEmpty {
+        let line =
+          "Not sent, as Git tracks them separately: "
+          + snapshot.missingPaths.joined(separator: ", ") + "\n"
+        FileHandle.standardError.write(Data(line.utf8))
+      }
       let commits = try await client.commits(of: snapshot.repository)
       let bundle = try await snapshot.bundle(excluding: commits)
       let size = Int64(try bundle.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
       let line =
         "Sending \(snapshot.repository.name) (\(size.formatted(.byteCount(style: .file))))…\n"
       FileHandle.standardError.write(Data(line.utf8))
-      let workspace = try await client.createWorkspace(
+      return try await client.createWorkspace(
         WorkspaceRequest(
           repository: snapshot.repository, branch: branch, subdirectory: snapshot.subdirectory),
         from: bundle)
-      let subdirectory = snapshot.subdirectory.split(separator: "/").joined(separator: "/")
-      return (
-        workspace, subdirectory.isEmpty ? workspace.path : "\(workspace.path)/\(subdirectory)"
-      )
     }
   }
 }

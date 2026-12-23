@@ -5,7 +5,8 @@ import Testing
 @testable import HangerDaemon
 @testable import HangerGit
 
-@Suite struct WorkspaceTests {
+// Many Git processes at once would slow down the tests that depend on time.
+@Suite(.serialized) struct WorkspaceTests {
   private struct Fixture {
     let root: URL
     let git: Git
@@ -90,6 +91,7 @@ import Testing
       let objects = try await fixture.git("count-objects", "-v")
 
       let (workspace, _) = try await fixture.send(from: "Sources")
+      #expect(workspace.directory == "\(workspace.path)/Sources")
       #expect(fixture.read("Sources/a.txt", in: workspace) == "one, edited")
       #expect(fixture.read("staged.txt", in: workspace) == "staged")
       #expect(fixture.read("dir/new file.txt", in: workspace) == "new")
@@ -124,7 +126,7 @@ import Testing
       #expect(fixture.read("b.txt", in: first) == "two")
       #expect(fixture.read("b.txt", in: second) == "changed")
       #expect(second.branch == "feature/x")
-      await #expect(throws: WorkspaceError.self) { try await fixture.send(branch: "feature/x") }
+      await #expect(throws: GitError.self) { try await fixture.send(branch: "a..b") }
       // Nothing is left behind by the one that failed.
       #expect(await fixture.manager.statuses { _ in false }.count == 2)
     }
@@ -147,10 +149,27 @@ import Testing
       try await fixture.git(
         "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", path, "library")
       try await fixture.git("commit", "--quiet", "-m", "Add library")
+      let missing = try await RepositorySnapshot.withSnapshot(
+        of: fixture.source, git: fixture.git
+      ) { $0.missingPaths }
+      #expect(missing == ["library"])
       let (workspace, _) = try await fixture.send()
       #expect(fixture.read(".gitmodules", in: workspace) != nil)
       #expect(fixture.read("library/b.txt", in: workspace) == nil)
-      #expect(try await fixture.git(in: workspace)("status", "--porcelain").isEmpty)
+      let copy = fixture.git(in: workspace)
+      #expect(try await copy("status", "--porcelain").isEmpty)
+
+      // Once filled in, work inside it counts too.
+      try await copy(
+        "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init")
+      let nested = URL(filePath: workspace.path).appending(path: "library")
+      try fixture.write("agent", to: "b.txt", in: nested)
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+      try await fixture.git.at(nested)(
+        "-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "--quiet", "-am", "Work")
+      try await fixture.git.at(nested)("checkout", "--quiet", "--detach", "HEAD^")
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+      try await fixture.git.at(nested)("update-ref", "refs/remotes/origin/work", "HEAD@{1}")
       try await fixture.remove(workspace)
     }
   }
@@ -197,6 +216,93 @@ import Testing
     }
   }
 
+  @Test(arguments: [
+    ["checkout --quiet -b topic", "commit --quiet --all -m Work", "checkout --quiet -"],
+    ["checkout --quiet --detach", "commit --quiet --all -m Work", "checkout --quiet -"],
+    ["stash --quiet"],
+  ])
+  func keepsWorkThatIsOutOfSight(_ commands: [String]) async throws {
+    try await withFixture { fixture in
+      let (workspace, _) = try await fixture.send()
+      let copy = fixture.git(in: workspace)
+      try await copy("config", "user.name", "Agent")
+      try await copy("config", "user.email", "agent@example.com")
+      try fixture.write("agent", to: "b.txt", in: URL(filePath: workspace.path))
+      for command in commands { try await copy.run(command.split(separator: " ").map(String.init)) }
+      #expect(try await copy("status", "--porcelain").isEmpty)
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+    }
+  }
+
+  @Test func keepsAWorkspaceThatWasMovedAway() async throws {
+    try await withFixture { fixture in
+      try fixture.write("changed", to: "b.txt")
+      let (workspace, _) = try await fixture.send()
+      let moved = fixture.root.appending(path: "moved", directoryHint: .isDirectory)
+      let copy = fixture.git.at(moved)
+      try FileManager.default.moveItem(at: URL(filePath: workspace.path), to: moved)
+      try await copy("add", "--all")
+      try await copy("-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-qm", "Work")
+      try await fixture.remove(workspace)
+      #expect(try await copy("log", "--format=%s") == "Work\nFirst")
+    }
+  }
+
+  @Test func sharedHistorySurvivesCleaningUp() async throws {
+    try await withFixture { fixture in
+      try fixture.write("changed", to: "b.txt")
+      let (first, _) = try await fixture.send()
+      let (second, _) = try await fixture.send()
+      let copy = fixture.git(in: second)
+      try await fixture.remove(first)
+      let mirrors = try FileManager.default.contentsOfDirectory(
+        at: fixture.paths.repositories, includingPropertiesForKeys: nil)
+      #expect(mirrors.count == 1)
+      for mirror in mirrors { try await fixture.git.at(mirror)("gc", "--quiet") }
+      try await copy("add", "--all")
+      try await copy("-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-qm", "Work")
+      try await copy("fsck", "--connectivity-only")
+    }
+  }
+
+  @Test func refusesSessionsWhileRemoving() async throws {
+    try await withFixture { fixture in
+      let (workspace, _) = try await fixture.send()
+      let manager = fixture.manager
+      await #expect(throws: WorkspaceError.self) {
+        try await manager.remove(workspace.id, force: true) { _ in
+          (try? await manager.requireAvailable(workspace.directory)) == nil
+        }
+      }
+      try await manager.requireAvailable(workspace.directory)
+    }
+  }
+
+  @Test func leavesASplitIndexAlone() async throws {
+    try await withFixture { fixture in
+      try await fixture.git("update-index", "--split-index")
+      try fixture.write("changed", to: "b.txt")
+      let directory = fixture.source.appending(path: ".git").path(percentEncoded: false)
+      let before = try FileManager.default.subpathsOfDirectory(atPath: directory).sorted()
+      let (workspace, _) = try await fixture.send()
+      #expect(fixture.read("b.txt", in: workspace) == "changed")
+      #expect(try FileManager.default.subpathsOfDirectory(atPath: directory).sorted() == before)
+    }
+  }
+
+  @Test func keepsWorkThatIsOnlyStaged() async throws {
+    try await withFixture { fixture in
+      let (workspace, _) = try await fixture.send()
+      let directory = URL(filePath: workspace.path)
+      try fixture.write("staged", to: "b.txt", in: directory)
+      try await fixture.git(in: workspace)("add", "b.txt")
+      try fixture.write("two", to: "b.txt", in: directory)
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(workspace) }
+      try await fixture.git(in: workspace)("reset", "--quiet")
+      try await fixture.remove(workspace)
+    }
+  }
+
   @Test func doesNotRemoveOneInUse() async throws {
     try await withFixture { fixture in
       let (workspace, _) = try await fixture.send()
@@ -228,6 +334,12 @@ import Testing
       try await fixture.git("init", "--quiet", empty.path(percentEncoded: false))
       await #expect(throws: GitError.self) {
         try await RepositorySnapshot.withSnapshot(of: empty, git: fixture.git) { _ in }
+      }
+      try await fixture.git("config", "remote.origin.promisor", "true")
+      await #expect {
+        try await RepositorySnapshot.withSnapshot(of: fixture.source, git: fixture.git) { _ in }
+      } throws: {
+        "\($0)".contains("partial clone")
       }
     }
   }

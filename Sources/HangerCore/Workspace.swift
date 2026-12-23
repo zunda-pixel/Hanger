@@ -37,6 +37,7 @@ public struct Workspace: Codable, Sendable, Equatable, Identifiable {
   public let repository: Repository
   public let branch: String
   public let path: String
+  public let subdirectory: String
   public let createdAt: Date
 
   public init(
@@ -44,14 +45,18 @@ public struct Workspace: Codable, Sendable, Equatable, Identifiable {
     repository: Repository,
     branch: String,
     path: String,
+    subdirectory: String = "",
     createdAt: Date = Date()
   ) {
     self.id = id
     self.repository = repository
     self.branch = branch
     self.path = path
+    self.subdirectory = subdirectory
     self.createdAt = createdAt
   }
+
+  public var directory: String { subdirectory.isEmpty ? path : "\(path)/\(subdirectory)" }
 
   public func contains(_ directory: String) -> Bool {
     directory == path || directory.hasPrefix(path + "/")
