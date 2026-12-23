@@ -66,7 +66,10 @@ struct SessionCommand: AsyncParsableCommand {
       }
       if choosesHost && (workspace != nil || continueLatest || resume != nil) {
         throw ValidationError(
-          "Copies and conversations stay on one Mac. Use --on with its name instead of auto.")
+          """
+          Copies and conversations stay on one Mac. Use --on with its name, or leave --on out if it \
+          is this Mac.
+          """)
       }
       if branch != nil && !sendsCopy { throw ValidationError("--branch needs a new copy.") }
       if sendsCopy && (continueLatest || resume != nil) {

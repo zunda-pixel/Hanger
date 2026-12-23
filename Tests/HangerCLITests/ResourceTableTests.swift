@@ -9,7 +9,7 @@ import Testing
   }
 
   @Test func tellsMacsThatAreOfflineFromOnesThatDoNotAnswer() {
-    let lines = ResourceTable.render([
+    let hosts = [
       HostResources(
         host: nil,
         resources: ResourceSnapshot(
@@ -17,10 +17,14 @@ import Testing
           availableMemoryByteCount: 4 << 30, availableDiskByteCount: nil)),
       HostResources(host: host("Studio"), isReachable: false, resources: nil),
       HostResources(host: host("mini"), resources: nil),
-    ]).split(separator: "\n")
+    ]
+    let lines = ResourceTable.render(hosts).split(separator: "\n")
     #expect(lines[1].hasPrefix("this Mac  50% of 8 cores"))
     #expect(lines[1].hasSuffix("unknown"))
     #expect(lines[2].contains("offline"))
     #expect(lines[3].contains("unknown"))
+    let warnings = ResourceTable.warnings(about: hosts)
+    #expect(warnings.count == 2)
+    #expect(warnings.first == "Studio could not be reached.")
   }
 }

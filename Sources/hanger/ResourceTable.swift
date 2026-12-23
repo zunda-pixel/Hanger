@@ -19,10 +19,17 @@ enum ResourceTable {
         })
   }
 
-  static func warnAboutUnknown(_ hosts: [HostResources]) {
-    for case let host? in hosts.filter({ $0.isReachable && $0.resources == nil }).map(\.host) {
-      let message = "\(host.name) did not report its load. Update Hanger on it if it is older.\n"
-      FileHandle.standardError.write(Data(message.utf8))
+  static func warnAboutMissing(_ hosts: [HostResources]) {
+    for line in warnings(about: hosts) {
+      FileHandle.standardError.write(Data("\(line)\n".utf8))
+    }
+  }
+
+  static func warnings(about hosts: [HostResources]) -> [String] {
+    hosts.filter { $0.resources == nil }.map {
+      $0.isReachable
+        ? "\(name(of: $0)) did not report its load. Update Hanger on it if it is older."
+        : "\(name(of: $0)) could not be reached."
     }
   }
 
