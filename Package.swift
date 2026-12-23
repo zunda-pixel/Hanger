@@ -1,0 +1,41 @@
+// swift-tools-version: 6.2
+
+import PackageDescription
+
+let package = Package(
+  name: "Hanger",
+  platforms: [.macOS(.v26)],
+  products: [
+    .library(name: "HangerCore", targets: ["HangerCore"]),
+    .library(name: "HangerClient", targets: ["HangerClient"]),
+    .executable(name: "hanger", targets: ["hanger"]),
+    .executable(name: "hangerd", targets: ["hangerd"]),
+    .executable(name: "hanger-shim", targets: ["hanger-shim"]),
+  ],
+  dependencies: [
+    .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2")
+  ],
+  targets: [
+    .target(name: "HangerCore"),
+    .target(name: "HangerClient", dependencies: ["HangerCore"]),
+    .target(name: "HangerDaemon", dependencies: ["HangerCore"]),
+    .target(name: "HangerMCP", dependencies: ["HangerCore", "HangerClient"]),
+    .executableTarget(
+      name: "hanger",
+      dependencies: [
+        "HangerCore", "HangerClient", "HangerMCP",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ]
+    ),
+    .executableTarget(
+      name: "hangerd",
+      dependencies: [
+        "HangerCore", "HangerDaemon",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ]
+    ),
+    .executableTarget(name: "hanger-shim", dependencies: ["HangerCore"]),
+    .testTarget(name: "HangerCoreTests", dependencies: ["HangerCore"]),
+  ],
+  swiftLanguageModes: [.v6]
+)
