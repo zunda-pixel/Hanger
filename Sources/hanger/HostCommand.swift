@@ -28,6 +28,7 @@ struct HostCommand: AsyncParsableCommand {
       print(ResourceTable.render(hosts))
       let sessions = ResourceTable.renderSessions(hosts)
       if !sessions.isEmpty { print("\n\(sessions)") }
+      ResourceTable.warnAboutUnknown(hosts)
     }
   }
 

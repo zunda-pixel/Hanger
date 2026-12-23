@@ -27,7 +27,10 @@ import Testing
     let id = UUID()
     let now = ContinuousClock.now
     func counters(
-      _ offset: Duration, idle: UInt32, user: UInt32, time: Duration
+      _ offset: Duration,
+      idle: UInt32,
+      user: UInt32,
+      time: Duration
     ) -> SystemCounters {
       SystemCounters(
         instant: now + offset, idleTicks: idle, busyTicks: SIMD3(user, 1, 1),
@@ -48,7 +51,9 @@ import Testing
     let id = UUID()
     let now = ContinuousClock.now
     func counters(
-      _ offset: Duration, ticks: UInt64, processes: [pid_t: ProcessCounters]
+      _ offset: Duration,
+      ticks: UInt64,
+      processes: [pid_t: ProcessCounters]
     ) -> SystemCounters {
       SystemCounters(
         instant: now + offset, ticks: ticks, idleTicks: 0, busyTicks: .zero,
@@ -76,12 +81,38 @@ import Testing
     #expect(snapshot.sessions.first?.coreUsage == 0.7)
   }
 
-  @Test func seesWorkThatStartedAfterTheLastReading() async throws {
+  @Test func countsTheWorkOfAChildOnlyOnceAfterItEnds() {
+    let id = UUID()
+    let now = ContinuousClock.now
+    let start = SystemCounters(
+      instant: now, ticks: 100, idleTicks: 0, busyTicks: .zero, availableMemoryByteCount: 0,
+      processes: [
+        10: .init(parentID: 1, sessionID: 10, startTicks: 1, processorTime: .seconds(1)),
+        11: .init(parentID: 10, sessionID: 10, startTicks: 2, processorTime: .seconds(60)),
+        // Its time goes to launchd, not to the session.
+        12: .init(parentID: 1, sessionID: 10, startTicks: 2, processorTime: .seconds(80)),
+      ])
+    let end = SystemCounters(
+      instant: now + .seconds(10), ticks: 200, idleTicks: 0, busyTicks: .zero,
+      availableMemoryByteCount: 0,
+      processes: [10: .init(parentID: 1, sessionID: 10, startTicks: 1, processorTime: .seconds(66))]
+    )
+    let snapshot = ResourceMonitor.snapshot(
+      from: start, to: end, sessions: [id: 10], volume: volume)
+    #expect(snapshot.sessions.first?.coreUsage == 0.5)
+  }
+
+  @Test(arguments: [
+    "while :; do :; done",
+    // Every process is gone before it can be measured.
+    "while :; do /bin/sh -c 'i=0; while [ $i -lt 9999 ]; do i=$((i+1)); done'; done",
+  ])
+  func seesWorkThatStartedAfterTheLastReading(_ script: String) async throws {
     let monitor = ResourceMonitor()
     _ = try await monitor.snapshot(sessions: [:], volume: volume)
     let process = Process()
     process.executableURL = URL(filePath: "/bin/sh")
-    process.arguments = ["-c", "while :; do :; done"]
+    process.arguments = ["-c", script]
     try process.run()
     defer { process.terminate() }
     try await Task.sleep(for: .seconds(1))
@@ -96,7 +127,7 @@ import Testing
     let snapshot = try await ResourceMonitor().snapshot(sessions: [id: getpid()], volume: volume)
     #expect((0...1).contains(snapshot.processorUsage))
     #expect((1..<snapshot.memoryByteCount).contains(snapshot.availableMemoryByteCount))
-    #expect(snapshot.availableDiskByteCount > 0)
+    #expect((snapshot.availableDiskByteCount ?? 0) > 0)
     #expect((snapshot.sessions.first?.memoryByteCount ?? 0) > 1_000_000)
   }
 }

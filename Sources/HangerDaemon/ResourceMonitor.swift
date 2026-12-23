@@ -39,16 +39,13 @@ actor ResourceMonitor {
     let elapsed = start.instant.duration(to: end.instant)
     let usage = sessions.map { id, root in
       let members = SystemCounters.members(of: root, in: end.processes)
-      let time = members.reduce(Duration.zero) { sum, id in
-        guard let process = end.processes[id], let now = process.processorTime else { return sum }
-        if process.startTicks >= start.ticks { return sum + now }
-        guard let before = start.processes[id]?.processorTime else { return sum }
-        return sum + max(.zero, now - before)
-      }
+      let time = processorTime(of: root, members: members, from: start, to: end)
       return SessionUsage(
         sessionID: id, coreUsage: elapsed > .zero ? time / elapsed : 0,
         memoryByteCount: members.reduce(0) { $0 + (end.processes[$1]?.memoryByteCount ?? 0) })
     }
+    var volume = volume
+    volume.removeAllCachedResourceValues()
     let disk = try? volume.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
     return ResourceSnapshot(
       coreCount: ProcessInfo.processInfo.activeProcessorCount,
@@ -57,7 +54,30 @@ actor ResourceMonitor {
       availableMemoryByteCount: end.availableMemoryByteCount,
       memoryPressure: SystemCounters.memoryPressure(),
       thermalPressure: SystemCounters.thermalPressure(),
-      availableDiskByteCount: disk?.volumeAvailableCapacityForImportantUsage ?? 0,
+      availableDiskByteCount: disk?.volumeAvailableCapacityForImportantUsage,
       sessions: usage.sorted { $0.sessionID.uuidString < $1.sessionID.uuidString })
+  }
+
+  private static func processorTime(
+    of root: pid_t,
+    members: Set<pid_t>,
+    from start: SystemCounters,
+    to end: SystemCounters
+  ) -> Duration {
+    let used = members.reduce(Duration.zero) { sum, id in
+      guard let process = end.processes[id], let now = process.processorTime else { return sum }
+      if process.startTicks >= start.ticks { return sum + now }
+      guard let before = start.processes[id]?.processorTime else { return sum }
+      return sum + max(.zero, now - before)
+    }
+    let earlier = SystemCounters.members(of: root, in: start.processes)
+    let inherited = earlier.reduce(Duration.zero) { sum, id in
+      guard let process = start.processes[id], earlier.contains(process.parentID) else {
+        return sum
+      }
+      if let now = end.processes[id], now.startTicks < start.ticks { return sum }
+      return sum + (process.processorTime ?? .zero)
+    }
+    return max(.zero, used - inherited)
   }
 }

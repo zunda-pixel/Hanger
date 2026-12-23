@@ -7,16 +7,23 @@ enum ResourceTable {
       [["HOST", "CPU", "MEMORY FREE", "PRESSURE", "HEAT", "DISK FREE"]]
         + hosts.map { host in
           guard let resources = host.resources else {
-            return [name(of: host), "offline", "", "", "", ""]
+            return [name(of: host), host.isReachable ? "unknown" : "offline", "", "", "", ""]
           }
           return [
             name(of: host),
             "\(percentage(resources.processorUsage)) of \(resources.coreCount) cores",
             "\(size(resources.availableMemoryByteCount)) of \(size(resources.memoryByteCount))",
             resources.memoryPressure.rawValue, resources.thermalPressure.rawValue,
-            resources.availableDiskByteCount.formatted(.byteCount(style: .file)),
+            resources.availableDiskByteCount?.formatted(.byteCount(style: .file)) ?? "unknown",
           ]
         })
+  }
+
+  static func warnAboutUnknown(_ hosts: [HostResources]) {
+    for case let host? in hosts.filter({ $0.isReachable && $0.resources == nil }).map(\.host) {
+      let message = "\(host.name) did not report its load. Update Hanger on it if it is older.\n"
+      FileHandle.standardError.write(Data(message.utf8))
+    }
   }
 
   static func renderSessions(_ hosts: [HostResources]) -> String {

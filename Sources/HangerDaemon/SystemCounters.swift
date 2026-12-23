@@ -75,7 +75,8 @@ struct SystemCounters: Sendable {
       unsafe host_statistics64($0, HOST_VM_INFO64, $1, $2)
     }
     let pages =
-      Int64(memory.free_count) + Int64(memory.external_page_count)
+      Int64(memory.free_count) - Int64(memory.speculative_count)
+      + Int64(memory.external_page_count)
       + Int64(memory.purgeable_count)
     return pages * Int64(getpagesize())
   }
@@ -124,7 +125,9 @@ struct SystemCounters: Sendable {
       }
       guard result == 0 else { continue }
       processes[id]?.startTicks = usage.ri_proc_start_abstime
-      processes[id]?.processorTime = duration(ofTicks: usage.ri_user_time + usage.ri_system_time)
+      processes[id]?.processorTime = duration(
+        ofTicks: usage.ri_user_time + usage.ri_system_time + usage.ri_child_user_time
+          + usage.ri_child_system_time)
       processes[id]?.memoryByteCount = Int64(usage.ri_phys_footprint)
     }
     return processes

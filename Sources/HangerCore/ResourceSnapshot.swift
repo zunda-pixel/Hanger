@@ -36,7 +36,7 @@ public struct ResourceSnapshot: Codable, Sendable, Equatable {
   public var availableMemoryByteCount: Int64
   public var memoryPressure: MemoryPressure
   public var thermalPressure: ThermalPressure
-  public var availableDiskByteCount: Int64
+  public var availableDiskByteCount: Int64?
   public var sessions: [SessionUsage]
 
   public init(
@@ -46,7 +46,7 @@ public struct ResourceSnapshot: Codable, Sendable, Equatable {
     availableMemoryByteCount: Int64,
     memoryPressure: MemoryPressure = .normal,
     thermalPressure: ThermalPressure = .nominal,
-    availableDiskByteCount: Int64,
+    availableDiskByteCount: Int64?,
     sessions: [SessionUsage] = []
   ) {
     self.coreCount = coreCount
@@ -62,13 +62,16 @@ public struct ResourceSnapshot: Codable, Sendable, Equatable {
 
 public struct HostResources: Codable, Sendable, Equatable {
   public var host: PairedHost?
+  public var isReachable: Bool
   public var resources: ResourceSnapshot?
 
   public init(
     host: PairedHost?,
+    isReachable: Bool = true,
     resources: ResourceSnapshot?
   ) {
     self.host = host
+    self.isReachable = isReachable
     self.resources = resources
   }
 }
