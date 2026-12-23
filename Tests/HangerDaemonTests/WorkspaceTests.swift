@@ -420,6 +420,20 @@ import Testing
     }
   }
 
+  @Test func recognizesItsDirectoryByOtherNames() async throws {
+    try await withFixture { fixture in
+      let (workspace, _) = try await fixture.send()
+      let alias = fixture.root.appending(path: "alias").path(percentEncoded: false)
+      try FileManager.default.createSymbolicLink(
+        atPath: alias, withDestinationPath: workspace.path)
+      #expect(workspace.contains(alias))
+      #expect(workspace.contains(alias + "/Sources"))
+      #expect(workspace.contains(workspace.path.replacing("My-App", with: "my-app")))
+      #expect(!workspace.contains(workspace.path + "-side"))
+      #expect(!workspace.contains(fixture.root.path(percentEncoded: false)))
+    }
+  }
+
   @Test func remembersWorkspacesAcrossRestarts() async throws {
     try await withFixture { fixture in
       let (workspace, _) = try await fixture.send()

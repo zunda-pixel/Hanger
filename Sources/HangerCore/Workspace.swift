@@ -59,7 +59,14 @@ public struct Workspace: Codable, Sendable, Equatable, Identifiable {
   public var directory: String { subdirectory.isEmpty ? path : "\(path)/\(subdirectory)" }
 
   public func contains(_ directory: String) -> Bool {
-    directory == path || directory.hasPrefix(path + "/")
+    let (directory, path) = (Self.canonical(directory), Self.canonical(path))
+    return directory == path || directory.hasPrefix(path + "/")
+  }
+
+  private static func canonical(_ path: String) -> String {
+    let resolved = URL(filePath: path).resolvingSymlinksInPath()
+    let values = try? resolved.resourceValues(forKeys: [.canonicalPathKey])
+    return values?.canonicalPath ?? resolved.path(percentEncoded: false)
   }
 }
 
