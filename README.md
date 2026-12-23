@@ -35,7 +35,7 @@ network or Tailscale.
 
 ## Development
 
-Requires macOS 26 or later and Xcode 27 or later.
+Requires macOS 27 or later and Xcode 27 or later.
 
 ```sh
 swift build

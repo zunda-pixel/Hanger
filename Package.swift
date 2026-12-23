@@ -1,10 +1,10 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.4
 
 import PackageDescription
 
 let package = Package(
   name: "Hanger",
-  platforms: [.macOS(.v26)],
+  platforms: [.macOS(.v27)],
   products: [
     .library(name: "HangerCore", targets: ["HangerCore"]),
     .library(name: "HangerClient", targets: ["HangerClient"]),
