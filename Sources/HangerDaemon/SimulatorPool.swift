@@ -49,8 +49,9 @@ public actor SimulatorPool {
   }
 
   private struct Boot {
-    let id = UUID()
-    let task: Task<Void, any Error>
+    let id: UUID
+    let task: Task<Void, Never>
+    var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
   }
 
   private static let maximumListFailures = 3
@@ -121,12 +122,7 @@ public actor SimulatorPool {
     let device = grant.device
     do {
       try Task.checkCancellation()
-      let boot = boot(device.id)
-      try await withTaskCancellationHandler {
-        try await boot.value
-      } onCancel: {
-        Task { await self.giveUp(grant) }
-      }
+      try await boot(device.id, for: grant.takeID)
       try Task.checkCancellation()
     } catch {
       finishTake(grant, succeeded: false)
@@ -165,7 +161,7 @@ public actor SimulatorPool {
     for holder in Set(holders) { holderEnded(holder) }
     for boot in boots.values {
       boot.task.cancel()
-      _ = await boot.task.result
+      await boot.task.value
     }
     for _ in 0..<2 {
       await withTaskGroup { group in
@@ -275,24 +271,51 @@ public actor SimulatorPool {
     if lease.pendingTakes.isEmpty, !lease.isConfirmed { endLease(id) }
   }
 
-  private func boot(_ id: String) -> Task<Void, any Error> {
-    if let boot = boots[id] { return boot.task }
-    let boot = Boot(task: Task { [control] in try await control.boot(id) })
-    boots[id] = boot
-    Task {
-      _ = await boot.task.result
-      if boots[id]?.id == boot.id { boots[id] = nil }
-      if leases[id] == nil { startAssigning() }
+  private func boot(
+    _ id: String,
+    for takeID: UUID
+  ) async throws {
+    if boots[id] == nil {
+      let bootID = UUID()
+      let task = Task {
+        let result: Result<Void, any Error>
+        do {
+          result = .success(try await control.boot(id))
+        } catch {
+          result = .failure(error)
+        }
+        finishBoot(id, bootID: bootID, result: result)
+      }
+      boots[id] = Boot(id: bootID, task: task)
     }
-    return boot.task
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        boots[id]?.waiters[takeID] = continuation
+        if Task.isCancelled { stopWaitingForBoot(id, takeID: takeID) }
+      }
+    } onCancel: {
+      Task { await self.stopWaitingForBoot(id, takeID: takeID) }
+    }
   }
 
-  private func giveUp(_ grant: Grant) {
-    let id = grant.device.id
-    if let lease = leases[id], lease.id == grant.leaseID, lease.pendingTakes == [grant.takeID] {
-      boots.removeValue(forKey: id)?.task.cancel()
+  private func stopWaitingForBoot(
+    _ id: String,
+    takeID: UUID
+  ) {
+    guard let waiter = boots[id]?.waiters.removeValue(forKey: takeID) else { return }
+    waiter.resume(throwing: CancellationError())
+    if boots[id]?.waiters.isEmpty == true { boots.removeValue(forKey: id)?.task.cancel() }
+  }
+
+  private func finishBoot(
+    _ id: String,
+    bootID: UUID,
+    result: Result<Void, any Error>
+  ) {
+    if boots[id]?.id == bootID {
+      boots.removeValue(forKey: id)?.waiters.values.forEach { $0.resume(with: result) }
     }
-    finishTake(grant, succeeded: false)
+    if leases[id] == nil { startAssigning() }
   }
 
   private func updatePoller() {

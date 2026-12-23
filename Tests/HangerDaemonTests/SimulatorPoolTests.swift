@@ -229,6 +229,20 @@ actor FakeSimulators: SimulatorControl {
     #expect(try await pool.overview().simulators.first?.availability == .free)
   }
 
+  @Test func aRequestCanBeCancelledAfterItsHolderEnded() async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    await control.setBootTime(.seconds(30))
+    let pool = pool(control)
+    let holder = SimulatorHolder.session(UUID())
+    let taking = Task { try await pool.take(self.request(nil, holder)) }
+    try await eventually { await !control.booting.isEmpty }
+    await pool.holderEnded(holder)
+    taking.cancel()
+    let start = ContinuousClock.now
+    _ = await taking.result
+    #expect(ContinuousClock.now - start < .seconds(5))
+  }
+
   @Test func theNextHolderWaitsForABootAlreadyUnderWay() async throws {
     let control = FakeSimulators([(id: "A", type: "Phone")])
     await control.setBootTime(.milliseconds(100))
