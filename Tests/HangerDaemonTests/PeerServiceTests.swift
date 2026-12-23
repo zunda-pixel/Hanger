@@ -222,7 +222,7 @@ import Testing
     ])
     #expect(hosts == [id: [found("A"), found("B")]])
     let many = (0..<20).map { (id: id, found: found("\($0)")) }
-    #expect(NearbyHosts.group(many)[id]?.count == 4)
+    #expect(NearbyHosts.group(many)[id]?.count == 20)
   }
 
   @Test func findsTheRealMacAmongImpostors() async throws {
@@ -230,7 +230,8 @@ import Testing
       let real = try await macs[0].service.invite()
       let impostor = try await macs[1].service.invite()
       let id = real.hostID
-      let endpoints = [impostor.port, real.port].map {
+      // More impostors than are tried at once, before and after the real one.
+      let endpoints = (Array(repeating: impostor.port, count: 20) + [real.port]).map {
         NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: $0) ?? .any)
       }
       for endpoints in [endpoints, endpoints.reversed()] {
@@ -240,6 +241,15 @@ import Testing
         #expect(PeerNetwork.peerFingerprint(of: connection) == id)
         connection.cancel()
       }
+    }
+  }
+
+  @Test func connectsByNameOverEitherIPVersion() async throws {
+    try await withMacs("A", "B") { macs in
+      let invitation = try await macs[1].service.invite()
+      let target = PairingTarget.address(HostAddress(name: "localhost", port: invitation.port))
+      _ = try await macs[0].service.pair(with: target, code: invitation.code)
+      #expect(await macs[0].service.hosts().map(\.isReachable) == [true])
     }
   }
 

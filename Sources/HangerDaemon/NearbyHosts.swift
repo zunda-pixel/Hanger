@@ -16,8 +16,6 @@ final class NearbyHosts: Sendable {
 
   static let serviceType = "_hanger._tcp"
   private static let idKey = "id"
-  private static let maximumHostCount = 256
-  private static let maximumEndpointCount = 4
   private static let settlingTime: Duration = .milliseconds(1500)
 
   private let browser = NWBrowser(
@@ -50,8 +48,7 @@ final class NearbyHosts: Sendable {
     var hosts: [String: [Found]] = [:]
     for (id, found) in advertisements.sorted(by: { $0.found.name < $1.found.name })
     where HostIdentity.isFingerprint(id) {
-      guard hosts[id] != nil || hosts.count < maximumHostCount else { continue }
-      if hosts[id, default: []].count < maximumEndpointCount { hosts[id, default: []].append(found) }
+      hosts[id, default: []].append(found)
     }
     return hosts
   }

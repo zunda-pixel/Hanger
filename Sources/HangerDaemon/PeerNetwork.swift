@@ -4,6 +4,8 @@ import Network
 import Security
 
 enum PeerNetwork {
+  private static let maximumAttemptCount = 16
+
   static func isAllowed(_ endpoint: NWEndpoint) -> Bool {
     guard case .hostPort(let host, _) = endpoint else { return false }
     switch host {
@@ -36,7 +38,7 @@ enum PeerNetwork {
   static func parameters(
     identity: HostIdentity,
     isServer: Bool,
-    usesIPv4: Bool = false,
+    ipVersion: NWProtocolIP.Options.Version = .any,
     admits: @escaping @Sendable (String) -> Bool
   ) throws -> NWParameters {
     guard let local = sec_identity_create(try identity.secIdentity()) else {
@@ -62,10 +64,8 @@ enum PeerNetwork {
     tcp.enableKeepalive = true
     tcp.connectionTimeout = 10
     let parameters = NWParameters(tls: tls, tcp: tcp)
-    if usesIPv4 {
-      let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options
-      ip?.version = .v4
-    }
+    let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options
+    ip?.version = ipVersion
     return parameters
   }
 
@@ -74,15 +74,22 @@ enum PeerNetwork {
     identity: HostIdentity,
     admits: @escaping @Sendable (String) -> Bool
   ) async throws -> NWConnection {
-    try await withThrowingTaskGroup(of: NWConnection.self) { group in
-      for endpoint in endpoints {
-        let connection = NWConnection(
+    var candidates = try endpoints.flatMap { endpoint in
+      let versions: [NWProtocolIP.Options.Version] = isLiteral(endpoint) ? [.any] : [.v4, .v6]
+      return try versions.map { version in
+        NWConnection(
           to: endpoint,
           using: try parameters(
-            identity: identity, isServer: false, usesIPv4: !isLiteral(endpoint), admits: admits))
+            identity: identity, isServer: false, ipVersion: version, admits: admits))
+      }
+    }[...]
+    let timeLimit: Duration = candidates.count > maximumAttemptCount ? .seconds(2) : .seconds(60)
+    return try await withThrowingTaskGroup(of: NWConnection.self) { group in
+      func attemptNext() {
+        guard let connection = candidates.popFirst() else { return }
         group.addTask {
           do {
-            try await FrameConnection(connection).start()
+            try await withDeadline(timeLimit) { try await FrameConnection(connection).start() }
             return connection
           } catch {
             connection.cancel()
@@ -90,6 +97,7 @@ enum PeerNetwork {
           }
         }
       }
+      for _ in 0..<maximumAttemptCount { attemptNext() }
       var failure: any Error = TransportError.closed
       while let result = await group.nextResult() {
         switch result {
@@ -97,7 +105,9 @@ enum PeerNetwork {
           group.cancelAll()
           while let late = await group.nextResult() { try? late.get().cancel() }
           return connection
-        case .failure(let error): failure = error
+        case .failure(let error):
+          failure = error
+          if !Task.isCancelled { attemptNext() }
         }
       }
       throw failure
