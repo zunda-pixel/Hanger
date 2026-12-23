@@ -60,7 +60,9 @@ public final class DaemonServer: Sendable {
     let result: Result<Void, any Error>
     do {
       try await withThrowingDiscardingTaskGroup { group in
-        group.addTask { await self.peers.run() }
+        group.addTask {
+          await self.peers.run { try await self.respond(toPeer: $0, on: $1) }
+        }
         for try await connection in connections {
           group.addTask { await self.serve(FrameConnection(connection)) }
         }
@@ -110,12 +112,32 @@ public final class DaemonServer: Sendable {
     do {
       try await connection.start()
       let request = try await connection.receive(Request.self)
-      do {
-        try await respond(to: request, on: connection)
-      } catch {
-        try await connection.send(Response.failure(message: "\(error)"))
-      }
+      try await handle(request, on: connection)
     } catch {
+    }
+  }
+
+  private func respond(
+    toPeer request: Request,
+    on connection: FrameConnection
+  ) async throws {
+    switch request {
+    case .createSession, .listSessions, .stopSession, .attach:
+      try await handle(request, on: connection)
+    default:
+      try await connection.send(
+        Response.failure(message: "This request is not available from another Mac."))
+    }
+  }
+
+  private func handle(
+    _ request: Request,
+    on connection: FrameConnection
+  ) async throws {
+    do {
+      try await respond(to: request, on: connection)
+    } catch {
+      try await connection.send(Response.failure(message: "\(error)"))
     }
   }
 
@@ -131,6 +153,15 @@ public final class DaemonServer: Sendable {
       try await connection.send(Response.session(manager.create(request)))
     case .listSessions:
       try await connection.send(Response.sessions(manager.sessions))
+    case .listSessionsEverywhere:
+      async let remote = peers.sessions()
+      let local = HostSessions(host: nil, sessions: await manager.sessions)
+      try await connection.send(Response.hostSessions([local] + remote))
+    case .relay(let hostID, let request):
+      let peer = try await peers.connect(to: hostID)
+      defer { peer.cancel() }
+      try await peer.send(PeerRequest.request(request))
+      try await join(connection, peer)
     case .stopSession(let id):
       try await connection.send(Response.session(manager.stop(id)))
     case .reportActivity(let id, let report):
@@ -163,6 +194,21 @@ public final class DaemonServer: Sendable {
       let attachment = try await manager.attach(id, size: size)
       try? await relay(attachment, on: connection)
       await manager.detach(attachment)
+    }
+  }
+
+  private func join(
+    _ first: FrameConnection,
+    _ second: FrameConnection
+  ) async throws {
+    try await withThrowingTaskGroup { group in
+      for (source, destination) in [(first, second), (second, first)] {
+        group.addTask {
+          while let frame = try await source.receive() { try await destination.send(frame) }
+        }
+      }
+      defer { group.cancelAll() }
+      try await group.next()
     }
   }
 

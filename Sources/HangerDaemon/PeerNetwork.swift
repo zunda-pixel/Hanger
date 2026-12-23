@@ -62,6 +62,10 @@ enum PeerNetwork {
     let tcp = NWProtocolTCP.Options()
     tcp.noDelay = true
     tcp.enableKeepalive = true
+    tcp.keepaliveIdle = 10
+    tcp.keepaliveInterval = 5
+    tcp.keepaliveCount = 3
+    tcp.connectionDropTime = 30
     tcp.connectionTimeout = 10
     let parameters = NWParameters(tls: tls, tcp: tcp)
     let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options

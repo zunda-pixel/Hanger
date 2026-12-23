@@ -17,9 +17,18 @@ public enum DaemonClientError: Error, Equatable, CustomStringConvertible {
 
 public struct DaemonClient: Sendable {
   public let paths: HangerPaths
+  public let hostID: String?
 
-  public init(paths: HangerPaths = HangerPaths()) {
+  public init(
+    paths: HangerPaths = HangerPaths(),
+    hostID: String? = nil
+  ) {
     self.paths = paths
+    self.hostID = hostID
+  }
+
+  public func on(_ hostID: String?) -> DaemonClient {
+    DaemonClient(paths: paths, hostID: hostID)
   }
 
   public func status() async throws -> DaemonStatus {
@@ -50,6 +59,13 @@ public struct DaemonClient: Sendable {
       throw TransportError.unexpectedFrame
     }
     return sessions
+  }
+
+  public func sessionsEverywhere() async throws -> [HostSessions] {
+    guard case .hostSessions(let hosts) = try await request(.listSessionsEverywhere) else {
+      throw TransportError.unexpectedFrame
+    }
+    return hosts
   }
 
   public func simulators() async throws -> SimulatorOverview {
@@ -152,7 +168,7 @@ public struct DaemonClient: Sendable {
     _ request: Request,
     on connection: FrameConnection
   ) async throws -> Response {
-    try await connection.send(request)
+    try await connection.send(hostID.map { .relay(hostID: $0, request) } ?? request)
     let response = try await connection.receive(Response.self)
     if case .failure(let message) = response { throw DaemonClientError.rejected(message) }
     return response
