@@ -6,40 +6,63 @@ import Testing
 
 actor FakeSimulators: SimulatorControl {
   private(set) var booted: Set<String>
+  private(set) var booting: Set<String> = []
   private(set) var log: [String] = []
   private var failsToBoot = false
+  private var failsToShutDown = false
+  private var listFailures = 0
+  private var bootTime = Duration.milliseconds(5)
+  private var shutdownTime = Duration.zero
+  private let others: [SimulatorDevice]
   private let names: [(id: String, type: String)]
 
   init(
     _ names: [(id: String, type: String)],
-    booted: Set<String> = []
+    booted: Set<String> = [],
+    others: [SimulatorDevice] = []
   ) {
+    self.others = others
     self.names = names
     self.booted = booted
   }
 
-  func devices() -> [SimulatorDevice] {
-    names.map {
+  func devices() throws -> [SimulatorDevice] {
+    if listFailures > 0 {
+      listFailures -= 1
+      throw SimctlError(description: "cannot list")
+    }
+    return names.map {
       SimulatorDevice(
         id: $0.id, name: "\($0.type) \($0.id)", type: $0.type, runtime: "iOS 27.3",
-        isBooted: booted.contains($0.id))
-    }
+        isBooted: booted.contains($0.id) || booting.contains($0.id))
+    } + others
   }
 
   func boot(_ id: String) async throws {
     if failsToBoot { throw SimctlError(description: "cannot boot") }
-    try await Task.sleep(for: .milliseconds(5))
+    guard !booted.contains(id) else { return }
+    // simctl already lists a simulator as running while it boots.
+    booting.insert(id)
+    try await Task.sleep(for: bootTime)
+    booting.remove(id)
     booted.insert(id)
     log.append("boot \(id)")
   }
 
-  func shutDown(_ id: String) {
+  func shutDown(_ id: String) async throws {
+    if failsToShutDown { throw SimctlError(description: "cannot shut down") }
+    try await Task.sleep(for: shutdownTime)
     booted.remove(id)
+    booting.remove(id)
     log.append("shutdown \(id)")
   }
 
   func setBooted(_ ids: Set<String>) { booted = ids }
   func setFailsToBoot(_ value: Bool) { failsToBoot = value }
+  func setFailsToShutDown(_ value: Bool) { failsToShutDown = value }
+  func setBootTime(_ value: Duration) { bootTime = value }
+  func setShutdownTime(_ value: Duration) { shutdownTime = value }
+  func failListing(times: Int) { listFailures = times }
 }
 
 @Suite(.timeLimit(.minutes(1))) struct SimulatorPoolTests {
@@ -130,7 +153,7 @@ actor FakeSimulators: SimulatorControl {
 
   @Test func reportsAnUnknownDevice() async throws {
     let pool = pool(FakeSimulators(phones))
-    await #expect(throws: SimulatorPoolError.noMatch("Watch", in: await FakeSimulators(phones).devices())) {
+    await #expect(throws: SimulatorPoolError.noMatch("Watch", in: try await FakeSimulators(phones).devices())) {
       try await pool.take(self.request("Watch"))
     }
   }
@@ -173,6 +196,110 @@ actor FakeSimulators: SimulatorControl {
     try await eventually { try await pool.overview().waiting.count == 1 }
     process.terminate()
     #expect(try await next.value.id == "A")
+  }
+
+  @Test func givingUpOneOfTwoRequestsKeepsTheSimulatorForTheOther() async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    await control.setBootTime(.milliseconds(150))
+    let pool = pool(control)
+    let holder = SimulatorHolder.session(UUID())
+    let first = Task { try await pool.take(self.request(nil, holder)) }
+    try await eventually { await !control.booting.isEmpty }
+    let second = Task { try await pool.take(self.request(nil, holder)) }
+    try await Task.sleep(for: .milliseconds(30))
+    first.cancel()
+    #expect(try await second.value.id == "A")
+    #expect(await control.booted == ["A"])
+    _ = await first.result
+    #expect(try await pool.overview().simulators.first?.availability == .lent(to: holder))
+  }
+
+  @Test func theNextHolderWaitsForABootAlreadyUnderWay() async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    await control.setBootTime(.milliseconds(100))
+    let pool = pool(control)
+    let holder = SimulatorHolder.session(UUID())
+    let first = Task { try await pool.take(self.request(nil, holder)) }
+    try await eventually { await !control.booting.isEmpty }
+    let second = Task { try await pool.take(self.request(nil)) }
+    await pool.holderEnded(holder)
+    #expect(try await second.value.id == "A")
+    #expect(await control.booted == ["A"])
+    await #expect(throws: SimulatorPoolError.holderEnded) { try await first.value }
+  }
+
+  @Test(arguments: [true, false])
+  func leavesASimulatorTheUserStartsAfterOursStopped(failsToBoot: Bool) async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    let pool = pool(control, idle: .milliseconds(100))
+    await control.setFailsToBoot(failsToBoot)
+    if let device = try? await pool.take(request(nil)) {
+      await control.setBooted([])
+      _ = await pool.release(.device(device.id))
+    }
+    try await Task.sleep(for: .milliseconds(30))
+    await control.setBooted(["A"])
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(await control.booted == ["A"])
+    #expect(try await pool.overview().simulators.first?.availability == .usedOutsideHanger)
+  }
+
+  @Test func triesAgainWhenShuttingDownFails() async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    let pool = pool(control, idle: .milliseconds(20))
+    let device = try await pool.take(request(nil))
+    await control.setFailsToShutDown(true)
+    _ = await pool.release(.device(device.id))
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(try await pool.overview().simulators.first?.availability == .free)
+    await control.setFailsToShutDown(false)
+    try await eventually { await control.booted.isEmpty }
+  }
+
+  @Test func shutDownAllWaitsForOneAlreadyUnderWay() async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    await control.setShutdownTime(.milliseconds(150))
+    let pool = pool(control, idle: .milliseconds(10))
+    let device = try await pool.take(request(nil))
+    _ = await pool.release(.device(device.id))
+    try await Task.sleep(for: .milliseconds(60))
+    await pool.shutDownAll()
+    #expect(await control.booted.isEmpty)
+  }
+
+  @Test func shutDownAllStopsASimulatorThatIsStillBooting() async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    await control.setBootTime(.seconds(30))
+    let pool = pool(control)
+    let taking = Task { try await pool.take(self.request(nil)) }
+    try await eventually { await !control.booting.isEmpty }
+    await pool.shutDownAll()
+    #expect(await control.booting.isEmpty)
+    await #expect(throws: (any Error).self) { try await taking.value }
+  }
+
+  @Test func oneFailedListingDoesNotEmptyTheQueue() async throws {
+    let control = FakeSimulators([(id: "A", type: "Phone")])
+    let pool = pool(control)
+    let device = try await pool.take(request(nil))
+    let waiting = Task { try await pool.take(self.request(nil)) }
+    try await eventually { try await pool.overview().waiting.count == 1 }
+    await control.failListing(times: 1)
+    try await Task.sleep(for: .milliseconds(60))
+    _ = await pool.release(.device(device.id))
+    #expect(try await waiting.value.id == "A")
+    await control.failListing(times: 100)
+    await #expect(throws: SimctlError.self) { try await pool.take(self.request(nil)) }
+  }
+
+  @Test func anySimulatorMeansAnIPhoneOrIPad() async throws {
+    let watch = SimulatorDevice(id: "W", name: "W", type: "W", runtime: "watchOS 27", isBooted: false)
+    let control = FakeSimulators([(id: "A", type: "Phone")], others: [watch])
+    let pool = pool(control)
+    #expect(try await pool.take(request(nil)).id == "A")
+    let holder = SimulatorHolder.session(UUID())
+    #expect(try await pool.take(request("W", holder)).id == "W")
+    #expect(try await pool.take(request(nil, holder)).id == "W")
   }
 
   @Test func refusesAProcessThatDoesNotExist() async throws {

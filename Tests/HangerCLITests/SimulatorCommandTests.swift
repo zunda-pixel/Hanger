@@ -5,12 +5,12 @@ import Testing
 @testable import hanger
 
 @Suite struct SimulatorCommandTests {
-  @Test func choosesWhoHoldsTheSimulator() {
+  @Test func choosesWhoHoldsTheSimulator() throws {
     let id = UUID()
     let session = ["HANGER_SESSION_ID": id.uuidString]
-    #expect(OwnerOptions.holder(ownerPID: 7, environment: session, parent: 9) == .process(7))
-    #expect(OwnerOptions.holder(ownerPID: nil, environment: session, parent: 9) == .session(id))
-    #expect(OwnerOptions.holder(ownerPID: nil, environment: [:], parent: 9) == .process(9))
+    #expect(try OwnerOptions.holder(ownerPID: 7, environment: session) == .process(7))
+    #expect(try OwnerOptions.holder(ownerPID: nil, environment: session) == .session(id))
+    #expect(throws: (any Error).self) { try OwnerOptions.holder(ownerPID: nil, environment: [:]) }
   }
 
   @Test func showsWhoUsesEachSimulator() {

@@ -66,8 +66,9 @@ public final class DaemonServer: Sendable {
       result = .failure(error)
     }
     await Task {
-      await manager.stopAll()
-      await simulators.shutDownAll()
+      async let sessions: Void = manager.stopAll()
+      async let devices: Void = simulators.shutDownAll()
+      _ = await (sessions, devices)
     }.value
     try result.get()
   }

@@ -1,5 +1,4 @@
 import ArgumentParser
-import Darwin
 import Foundation
 import HangerClient
 import HangerCore
@@ -25,8 +24,8 @@ struct SimulatorCommand: AsyncParsableCommand {
       abstract: "Borrow a simulator, waiting for one if they are all in use.",
       discussion: """
         Prints the simulator's UDID once it has booted. It is returned with `hanger sim release`, or \
-        when its holder ends. The holder is the Hanger session this runs in, or else the process \
-        that started this command.
+        when its holder ends. The holder is the Hanger session this runs in. Outside a session, \
+        name a process with `--owner-pid $$`.
         """)
 
     @Option(help: "A device type such as “iPhone 18 Pro”, a simulator's name, or a UDID.")
@@ -41,7 +40,7 @@ struct SimulatorCommand: AsyncParsableCommand {
       }
       defer { notice.cancel() }
       let simulator = try await DaemonClient().takeSimulator(
-        SimulatorRequest(device: device, holder: owner.holder))
+        SimulatorRequest(device: device, holder: try owner.holder))
       print(simulator.id)
     }
   }
@@ -58,7 +57,7 @@ struct SimulatorCommand: AsyncParsableCommand {
 
     func run() async throws {
       let released = try await DaemonClient().releaseSimulator(
-        id.map(SimulatorRelease.device) ?? .heldBy(owner.holder))
+        id.map(SimulatorRelease.device) ?? .heldBy(try owner.holder))
       if released.isEmpty { throw ValidationError("Nothing to release.") }
       released.forEach { print($0) }
     }
@@ -70,20 +69,21 @@ struct OwnerOptions: ParsableArguments {
   var ownerPID: Int32?
 
   var holder: SimulatorHolder {
-    Self.holder(
-      ownerPID: ownerPID, environment: ProcessInfo.processInfo.environment, parent: getppid())
+    get throws {
+      try Self.holder(ownerPID: ownerPID, environment: ProcessInfo.processInfo.environment)
+    }
   }
 
   static func holder(
     ownerPID: Int32?,
-    environment: [String: String],
-    parent: Int32
-  ) -> SimulatorHolder {
+    environment: [String: String]
+  ) throws -> SimulatorHolder {
     if let ownerPID { return .process(ownerPID) }
     if let session = environment["HANGER_SESSION_ID"].flatMap(UUID.init(uuidString:)) {
       return .session(session)
     }
-    return .process(parent)
+    throw ValidationError(
+      "Outside a Hanger session, say which process holds the simulator: --owner-pid $$")
   }
 }
 

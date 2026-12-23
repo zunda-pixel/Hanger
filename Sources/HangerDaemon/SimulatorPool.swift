@@ -29,25 +29,46 @@ struct SimulatorPoolError: Error, Equatable, CustomStringConvertible {
 }
 
 public actor SimulatorPool {
+  private struct Grant {
+    let device: SimulatorDevice
+    let leaseID: UUID
+  }
+
   private struct Waiter {
     let id: UUID
     let request: SimulatorRequest
-    let continuation: CheckedContinuation<SimulatorDevice, any Error>
+    let continuation: CheckedContinuation<Grant, any Error>
   }
+
+  private struct Lease {
+    let id = UUID()
+    let holder: SimulatorHolder
+    var pendingTakes = 1
+    var isConfirmed = false
+  }
+
+  private struct Boot {
+    let id = UUID()
+    let task: Task<Void, any Error>
+  }
+
+  private static let maximumListFailures = 3
 
   private let control: any SimulatorControl
   private let idleTimeout: Duration
   private let pollInterval: Duration
 
-  private var leases: [String: SimulatorHolder] = [:]
+  private var leases: [String: Lease] = [:]
   private var waiters: [Waiter] = []
   private var bootedHere: Set<String> = []
-  private var shuttingDown: Set<String> = []
+  private var boots: [String: Boot] = [:]
+  private var shutdowns: [String: Task<Void, Never>] = [:]
   private var idleTimers: [String: Task<Void, Never>] = [:]
   private var processWatchers: [Int32: any DispatchSourceProcess] = [:]
   private var poller: Task<Void, Never>?
   private var isAssigning = false
   private var needsAssignment = false
+  private var listFailures = 0
 
   public init() {
     self.init(control: SimctlControl())
@@ -71,16 +92,11 @@ public actor SimulatorPool {
   }
 
   func take(_ request: SimulatorRequest) async throws -> SimulatorDevice {
-    let devices = try await refreshedDevices()
-    guard devices.contains(where: { $0.matches(request.device) }) else {
-      throw SimulatorPoolError.noMatch(request.device, in: devices)
-    }
     try watch(request.holder)
-
     let id = UUID()
-    let device: SimulatorDevice
+    let grant: Grant
     do {
-      device = try await withTaskCancellationHandler {
+      grant = try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
           if Task.isCancelled {
             continuation.resume(throwing: CancellationError())
@@ -97,18 +113,22 @@ public actor SimulatorPool {
       throw error
     }
 
+    let device = grant.device
     do {
       try Task.checkCancellation()
-      if !device.isBooted {
-        bootedHere.insert(device.id)
-        try await control.boot(device.id)
-        try Task.checkCancellation()
+      let boot = boot(device.id)
+      try await withTaskCancellationHandler {
+        try await boot.value
+      } onCancel: {
+        Task { await self.cancelBootIfUnneeded(grant) }
       }
+      try Task.checkCancellation()
     } catch {
-      if leases[device.id] == request.holder { endLease(device.id) }
+      finishTake(grant, succeeded: false)
       throw error
     }
-    guard leases[device.id] == request.holder else { throw SimulatorPoolError.holderEnded }
+    guard leases[device.id]?.id == grant.leaseID else { throw SimulatorPoolError.holderEnded }
+    finishTake(grant, succeeded: true)
     return SimulatorDevice(
       id: device.id, name: device.name, type: device.type, runtime: device.runtime, isBooted: true)
   }
@@ -119,7 +139,7 @@ public actor SimulatorPool {
     case .device(let id):
       ids = leases.keys.filter { $0.caseInsensitiveCompare(id) == .orderedSame }
     case .heldBy(let holder):
-      ids = leases.filter { $0.value == holder }.map(\.key)
+      ids = leases.filter { $0.value.holder == holder }.map(\.key)
     }
     ids.forEach(endLease)
     return ids
@@ -135,29 +155,41 @@ public actor SimulatorPool {
   }
 
   func shutDownAll() async {
-    for holder in Set(leases.values).union(waiters.map(\.request.holder)) { holderEnded(holder) }
+    let holders = leases.values.map(\.holder) + waiters.map(\.request.holder)
+    for holder in Set(holders) { holderEnded(holder) }
+    for boot in boots.values {
+      boot.task.cancel()
+      _ = await boot.task.result
+    }
+    for _ in 0..<2 {
+      await withTaskGroup { group in
+        for id in bootedHere { group.addTask { await self.shutDown(id) } }
+      }
+    }
     idleTimers.values.forEach { $0.cancel() }
     idleTimers = [:]
-    let ids = bootedHere.subtracting(shuttingDown)
-    await withTaskGroup { group in
-      for id in ids { group.addTask { await self.shutDown(id) } }
-    }
   }
 
   private func availability(of device: SimulatorDevice) -> SimulatorAvailability {
-    if let holder = leases[device.id] { return .lent(to: holder) }
+    if let lease = leases[device.id] { return .lent(to: lease.holder) }
     return device.isBooted && !bootedHere.contains(device.id) ? .usedOutsideHanger : .free
   }
 
+  private func isIdle(_ id: String) -> Bool {
+    leases[id] == nil && boots[id] == nil && shutdowns[id] == nil
+  }
+
   private func refreshedDevices() async throws -> [SimulatorDevice] {
-    let candidates = bootedHere.filter { leases[$0] == nil && !shuttingDown.contains($0) }
+    let candidates = bootedHere.filter(isIdle)
     let devices = try await control.devices()
     let running = Set(devices.filter(\.isBooted).map(\.id))
-    for id in candidates where !running.contains(id) && leases[id] == nil {
-      bootedHere.remove(id)
-      idleTimers.removeValue(forKey: id)?.cancel()
-    }
+    for id in candidates where !running.contains(id) && isIdle(id) { forget(id) }
     return devices
+  }
+
+  private func forget(_ id: String) {
+    bootedHere.remove(id)
+    idleTimers.removeValue(forKey: id)?.cancel()
   }
 
   private func startAssigning() {
@@ -175,42 +207,82 @@ public actor SimulatorPool {
   }
 
   private func assign() async {
-    guard !waiters.isEmpty else { return }
     let devices: [SimulatorDevice]
     do {
       devices = try await refreshedDevices()
+      listFailures = 0
     } catch {
-      waiters.forEach { $0.continuation.resume(throwing: error) }
-      waiters = []
+      listFailures += 1
+      if listFailures >= Self.maximumListFailures {
+        waiters.forEach { $0.continuation.resume(throwing: error) }
+        waiters = []
+        listFailures = 0
+      }
       return
     }
     for waiter in waiters {
-      let request = waiter.request
-      let result: Result<SimulatorDevice, any Error>
-      if let held = devices.first(where: { leases[$0.id] == request.holder }) {
-        result =
-          held.matches(request.device)
-          ? .success(held) : .failure(SimulatorPoolError.alreadyHolding(held))
-      } else if let device = bestFree(for: request, in: devices) {
-        leases[device.id] = request.holder
-        idleTimers.removeValue(forKey: device.id)?.cancel()
-        result = .success(device)
-      } else {
-        continue
-      }
+      guard let result = grant(waiter.request, from: devices) else { continue }
       waiters.removeAll { $0.id == waiter.id }
       waiter.continuation.resume(with: result)
     }
   }
 
-  private func bestFree(
-    for request: SimulatorRequest,
-    in devices: [SimulatorDevice]
-  ) -> SimulatorDevice? {
-    let free = devices.filter {
-      $0.matches(request.device) && availability(of: $0) == .free && !shuttingDown.contains($0.id)
+  private func grant(
+    _ request: SimulatorRequest,
+    from devices: [SimulatorDevice]
+  ) -> Result<Grant, any Error>? {
+    if let held = devices.first(where: { leases[$0.id]?.holder == request.holder }),
+      let lease = leases[held.id]
+    {
+      guard held.matches(request.device) else {
+        return .failure(SimulatorPoolError.alreadyHolding(held))
+      }
+      leases[held.id]?.pendingTakes += 1
+      return .success(Grant(device: held, leaseID: lease.id))
     }
-    return free.first(where: \.isBooted) ?? free.first
+    let candidates = devices.filter {
+      request.device == nil ? $0.runtime.hasPrefix("iOS") : $0.matches(request.device)
+    }
+    guard !candidates.isEmpty else {
+      return .failure(SimulatorPoolError.noMatch(request.device, in: devices))
+    }
+    let free = candidates.filter { availability(of: $0) == .free && shutdowns[$0.id] == nil }
+    guard let device = free.first(where: \.isBooted) ?? free.first else { return nil }
+    let lease = Lease(holder: request.holder)
+    leases[device.id] = lease
+    bootedHere.insert(device.id)
+    idleTimers.removeValue(forKey: device.id)?.cancel()
+    return .success(Grant(device: device, leaseID: lease.id))
+  }
+
+  private func finishTake(
+    _ grant: Grant,
+    succeeded: Bool
+  ) {
+    let id = grant.device.id
+    guard var lease = leases[id], lease.id == grant.leaseID else { return }
+    lease.pendingTakes -= 1
+    if succeeded { lease.isConfirmed = true }
+    leases[id] = lease
+    if lease.pendingTakes == 0, !lease.isConfirmed { endLease(id) }
+  }
+
+  private func boot(_ id: String) -> Task<Void, any Error> {
+    if let boot = boots[id] { return boot.task }
+    let boot = Boot(task: Task { [control] in try await control.boot(id) })
+    boots[id] = boot
+    Task {
+      _ = await boot.task.result
+      if boots[id]?.id == boot.id { boots[id] = nil }
+      if leases[id] == nil { startAssigning() }
+    }
+    return boot.task
+  }
+
+  private func cancelBootIfUnneeded(_ grant: Grant) {
+    let id = grant.device.id
+    guard let lease = leases[id], lease.id == grant.leaseID, lease.pendingTakes == 1 else { return }
+    boots.removeValue(forKey: id)?.task.cancel()
   }
 
   private func updatePoller() {
@@ -234,27 +306,34 @@ public actor SimulatorPool {
   }
 
   private func endLease(_ id: String) {
-    guard let holder = leases.removeValue(forKey: id) else { return }
-    stopWatchingIfUnused(holder)
-    if bootedHere.contains(id) {
-      idleTimers[id]?.cancel()
-      idleTimers[id] = Task { [idleTimeout] in
-        try? await Task.sleep(for: idleTimeout)
-        if !Task.isCancelled { await shutDown(id) }
-      }
-    }
+    guard let lease = leases.removeValue(forKey: id) else { return }
+    stopWatchingIfUnused(lease.holder)
+    startIdleTimer(id)
     startAssigning()
   }
 
-  private func shutDown(_ id: String) async {
-    guard leases[id] == nil, bootedHere.contains(id), shuttingDown.insert(id).inserted else {
-      return
+  private func startIdleTimer(_ id: String) {
+    idleTimers[id]?.cancel()
+    idleTimers[id] = Task { [idleTimeout] in
+      try? await Task.sleep(for: idleTimeout)
+      if !Task.isCancelled { await shutDown(id) }
     }
+  }
+
+  private func shutDown(_ id: String) async {
+    if let running = shutdowns[id] { return await running.value }
+    guard leases[id] == nil, bootedHere.contains(id) else { return }
     idleTimers[id] = nil
-    try? await control.shutDown(id)
-    shuttingDown.remove(id)
-    bootedHere.remove(id)
-    startAssigning()
+    let task = Task {
+      try? await control.shutDown(id)
+      let devices = try? await control.devices()
+      let isStopped = devices.map { !$0.contains { $0.id == id && $0.isBooted } } ?? false
+      shutdowns[id] = nil
+      if isStopped { forget(id) } else { startIdleTimer(id) }
+      startAssigning()
+    }
+    shutdowns[id] = task
+    await task.value
   }
 
   private func watch(_ holder: SimulatorHolder) throws {
@@ -272,7 +351,8 @@ public actor SimulatorPool {
 
   private func stopWatchingIfUnused(_ holder: SimulatorHolder) {
     guard case .process(let id) = holder,
-      !leases.values.contains(holder), !waiters.contains(where: { $0.request.holder == holder })
+      !leases.values.contains(where: { $0.holder == holder }),
+      !waiters.contains(where: { $0.request.holder == holder })
     else { return }
     processWatchers.removeValue(forKey: id)?.cancel()
   }
