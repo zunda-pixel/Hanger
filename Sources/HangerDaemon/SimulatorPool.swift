@@ -60,6 +60,7 @@ public actor SimulatorPool {
   private let pollInterval: Duration
 
   private var leases: [String: Lease] = [:]
+  private var endedSessions: Set<UUID> = []
   private var waiters: [Waiter] = []
   private var bootedHere: Set<String> = []
   private var boots: [String: Boot] = [:]
@@ -93,6 +94,9 @@ public actor SimulatorPool {
   }
 
   func take(_ request: SimulatorRequest) async throws -> SimulatorDevice {
+    if case .session(let id) = request.holder, endedSessions.contains(id) {
+      throw SimulatorPoolError.holderEnded
+    }
     try watch(request.holder)
     let id = UUID()
     let grant: Grant
@@ -147,6 +151,7 @@ public actor SimulatorPool {
   }
 
   func holderEnded(_ holder: SimulatorHolder) {
+    if case .session(let id) = holder { endedSessions.insert(id) }
     for waiter in waiters where waiter.request.holder == holder {
       waiter.continuation.resume(throwing: SimulatorPoolError.holderEnded)
     }

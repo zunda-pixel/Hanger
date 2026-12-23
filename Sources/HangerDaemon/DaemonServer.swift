@@ -150,14 +150,10 @@ public final class DaemonServer: Sendable {
   }
 
   private func takeSimulator(_ request: SimulatorRequest) async throws -> SimulatorDevice {
-    guard case .session(let id) = request.holder else { return try await simulators.take(request) }
-    guard await manager.isAlive(id) else { throw SessionError.notFound(id) }
-    let device = try await simulators.take(request)
-    guard await manager.isAlive(id) else {
-      await simulators.holderEnded(request.holder)
-      throw SimulatorPoolError.holderEnded
+    if case .session(let id) = request.holder, await !manager.isAlive(id) {
+      throw SessionError.notFound(id)
     }
-    return device
+    return try await simulators.take(request)
   }
 
   private func whileConnected(

@@ -317,6 +317,15 @@ actor FakeSimulators: SimulatorControl {
     #expect(try await pool.take(request(nil, holder)).id == "W")
   }
 
+  @Test func refusesARequestThatArrivesAfterItsSessionEnded() async throws {
+    let pool = pool(FakeSimulators(phones))
+    let holder = SimulatorHolder.session(UUID())
+    await pool.holderEnded(holder)
+    await #expect(throws: SimulatorPoolError.holderEnded) {
+      try await pool.take(self.request(nil, holder))
+    }
+  }
+
   @Test func refusesAProcessThatDoesNotExist() async throws {
     let pool = pool(FakeSimulators(phones))
     await #expect(throws: SimulatorPoolError.unknownProcess(-1)) {
