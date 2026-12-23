@@ -32,6 +32,7 @@ let package = Package(
     .package(url: "https://github.com/apple/swift-certificates", from: "1.23.1"),
     .package(url: "https://github.com/apple/swift-crypto", "4.0.0"..<"6.0.0"),
     .package(url: "https://github.com/apple/swift-asn1", from: "1.5.0"),
+    .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.99.6"),
   ],
   targets: [
     .target(name: "HangerCore"),
@@ -57,7 +58,13 @@ let package = Package(
         .product(name: "MCP", package: "swift-sdk"),
       ]
     ),
-    .target(name: "HangerUI", dependencies: ["HangerCore", "HangerClient"]),
+    .target(
+      name: "HangerUI",
+      dependencies: [
+        "HangerCore", "HangerClient",
+        .product(name: "SwiftTerm", package: "SwiftTerm"),
+      ]
+    ),
     .executableTarget(
       name: "hanger",
       dependencies: [
@@ -75,7 +82,12 @@ let package = Package(
     .executableTarget(name: "hanger-shim", dependencies: ["HangerCore", "HangerClient"]),
     .testTarget(name: "HangerCoreTests", dependencies: ["HangerCore"]),
     .testTarget(name: "HangerClientTests", dependencies: ["HangerCore", "HangerClient"]),
-    .testTarget(name: "HangerUITests", dependencies: ["HangerCore", "HangerUI"]),
+    .testTarget(
+      name: "HangerUITests",
+      dependencies: [
+        "HangerCore", "HangerClient", "HangerDaemon", "HangerUI",
+        .product(name: "SwiftTerm", package: "SwiftTerm"),
+      ]),
     .testTarget(name: "HangerShimTests", dependencies: ["HangerCore", "hanger-shim"]),
     .testTarget(
       name: "HangerCLITests",
