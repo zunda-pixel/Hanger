@@ -60,7 +60,7 @@ struct LoginShell {
   }
 
   func arguments(for command: AgentCommand) -> [String] {
-    ["-l", "-i", "-c", #"exec "$0" "$@""#, command.executable] + command.arguments
+    ["-l", "-i", "-c", #"PATH="${HANGER_SHIMS:+$HANGER_SHIMS:}$PATH"; exec "$0" "$@""#, command.executable] + command.arguments
   }
 
   static func environment(

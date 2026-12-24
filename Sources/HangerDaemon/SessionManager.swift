@@ -30,16 +30,19 @@ public actor SessionManager {
 
   private let environment: [String: String]
   private let stopGracePeriod: Duration
+  private let shims: SessionShims?
   private var entries: [UUID: Entry] = [:]
   private var isShuttingDown = false
   private var onSessionEnd: @Sendable (UUID) async -> Void = { _ in }
 
   public init(
     environment: [String: String] = ProcessInfo.processInfo.environment,
-    stopGracePeriod: Duration = .seconds(5)
+    stopGracePeriod: Duration = .seconds(5),
+    shims: SessionShims? = nil
   ) {
     self.environment = environment
     self.stopGracePeriod = stopGracePeriod
+    self.shims = shims
   }
 
   public var sessions: [Session] {
@@ -62,12 +65,15 @@ public actor SessionManager {
         atPath: request.workingDirectory, isDirectory: &isDirectory), isDirectory.boolValue
     else { throw SessionError.notADirectory(request.workingDirectory) }
 
+    try shims?.install()
+
     let session = Session(agent: request.agent, workingDirectory: request.workingDirectory)
     let shell = LoginShell(environment: environment)
+    let base = LoginShell.environment(from: environment, sessionID: session.id.uuidString)
     let process = try PTYProcess(
       executable: shell.path,
       arguments: shell.arguments(for: request.agentCommand),
-      environment: LoginShell.environment(from: environment, sessionID: session.id.uuidString),
+      environment: shims?.environment(from: base) ?? base,
       workingDirectory: request.workingDirectory,
       size: request.size)
     entries[session.id] = Entry(session: session, process: process)
