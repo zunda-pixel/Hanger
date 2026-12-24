@@ -1,1 +1,50 @@
 # Hanger
+
+Run Claude Code and Codex across several Macs, and let them share the iOS simulators you already have.
+
+> [!NOTE]
+> Hanger is at an early stage. The package layout is in place, but no feature works yet.
+> Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
+
+## Why
+
+- Several agents working at once exhaust one Mac's CPU, memory and storage.
+- Claude Code, Codex and other agents each keep their own list of sessions.
+- Agents compete for the same simulator, or create new ones that fill the disk.
+
+## What it will do
+
+- **Sessions on any Mac.** Start an agent on the Mac with room to spare, and attach to it from another one.
+- **One simulator per session.** Existing simulators are lent out in turn. Hanger never creates new ones.
+- **Remote builds.** Keep the agent local and send only the build and the simulator to another Mac.
+
+## Design
+
+Each Mac runs a daemon, `hangerd`, which owns that Mac's sessions, simulators and build slots. There is no
+central server. The CLI and the app talk to the local daemon, which relays to paired Macs over the local
+network or Tailscale.
+
+| Target | Role |
+|---|---|
+| `HangerCore` | Shared models and paths |
+| `HangerDaemon`, `hangerd` | The daemon |
+| `HangerClient` | Client library for the CLI, the MCP server and the app |
+| `hanger` | Command-line tool |
+| `HangerMCP` | MCP server for agents |
+| `hanger-shim` | Stands in for `xcrun` and `xcodebuild` inside a session |
+
+## Development
+
+Requires macOS 27 or later and Xcode 27 or later.
+
+```sh
+swift build
+swift test
+```
+
+Set `HANGER_HOME` to keep a development daemon's files apart from the default
+`~/Library/Application Support/Hanger`.
+
+## License
+
+[Apache License 2.0](LICENSE)
