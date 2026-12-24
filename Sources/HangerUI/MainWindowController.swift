@@ -79,7 +79,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
   }
 
   func windowDidBecomeKey(_ notification: Notification) {
-    if let selectedID, isViewing(selectedID) { watcher?.viewed(selectedID) }
+    if let selectedID, content.current is SessionViewController { watcher?.viewed(selectedID) }
   }
 
   func windowDidChangeOcclusionState(_ notification: Notification) {

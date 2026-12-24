@@ -84,7 +84,10 @@ final class SessionWatcher {
   func refresh() async {
     guard let hosts = try? await load(), !Task.isCancelled else { return }
     let ids = Set(hosts.map { $0.host?.id ?? HostSummary.localID })
-    states = states.filter { ids.contains($0.key) }
+    for (host, sessions) in states where !ids.contains(host) {
+      states[host] = nil
+      for id in sessions.keys { notifier.withdraw(.session(id, host: host)) }
+    }
     for host in hosts {
       if let sessions = host.sessions { update(sessions, on: host.host) }
     }
@@ -103,7 +106,12 @@ final class SessionWatcher {
     let hostID = host?.id ?? HostSummary.localID
     let previous = states[hostID]
     states[hostID] = Dictionary(sessions.map { ($0.id, $0.state) }) { $1 }
-    guard let previous else { return }
+    guard let previous else {
+      for session in sessions where session.state == .running {
+        notifier.withdraw(.session(session.id, host: hostID))
+      }
+      return
+    }
     for id in previous.keys where states[hostID]?[id] == nil {
       notifier.withdraw(.session(id, host: hostID))
     }
