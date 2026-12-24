@@ -13,7 +13,7 @@ public final class DaemonServer: Sendable {
   private let simulators: SimulatorPool
   private let peers: PeerService
   private let workspaces: WorkspaceManager
-  private let monitor: ResourceMonitor
+  private let monitor = ResourceMonitor()
   private let jobs: JobQueue
 
   public init(
@@ -24,10 +24,9 @@ public final class DaemonServer: Sendable {
     workspaces: WorkspaceManager? = nil,
     jobs: JobQueue? = nil
   ) {
-    let monitor = ResourceMonitor()
-    self.monitor = monitor
+    let jobMonitor = ResourceMonitor()
     self.jobs =
-      jobs ?? JobQueue { try await monitor.snapshot(sessions: [:], volume: paths.root) }
+      jobs ?? JobQueue { try await jobMonitor.snapshot(sessions: [:], volume: paths.root) }
     self.paths = paths
     self.manager = manager
     self.simulators = simulators
@@ -100,9 +99,7 @@ public final class DaemonServer: Sendable {
     try FileManager.default.createDirectory(
       at: paths.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     var info = stat()
-    guard unsafe stat(path, &info) == 0 else {
-      throw POSIXFailure(operation: "stat \(path)", code: errno)
-    }
+    guard unsafe stat(path, &info) == 0 else { throw POSIXFailure(operation: "stat \(path)", code: errno) }
     guard info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
       throw DaemonStartError(
         description: "\(path) must belong to you and be closed to others. Run: chmod 700 '\(path)'")

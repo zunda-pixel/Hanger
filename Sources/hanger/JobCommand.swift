@@ -34,9 +34,11 @@ struct RunCommand: AsyncParsableCommand {
         FileHandle.standardError.write(Data("\(JobTable.waitingNotice)\n".utf8))
       }
     }
-    throw ProcessImage.replace(
+    let error = ProcessImage.replace(
       with: command[0], arguments: Array(command.dropFirst()),
       environment: [Job.environmentVariable: "\(getpid())"])
+    FileHandle.standardError.write(Data("Error: \(error)\n".utf8))
+    throw ExitCode(error.exitCode)
   }
 
   static func job(
@@ -44,12 +46,10 @@ struct RunCommand: AsyncParsableCommand {
     directory: String,
     environment: [String: String]
   ) -> Job {
-    let tool = URL(filePath: words[0]).lastPathComponent
-    let build =
-      tool == "xcodebuild"
-      ? XcodeBuild(arguments: Array(words.dropFirst()), directory: directory) : nil
+    let build = XcodeBuild(command: words, directory: directory)
     return Job(
-      processID: getpid(), tool: tool, directory: directory, derivedData: build?.derivedData,
+      processID: getpid(), tool: URL(filePath: words[0]).lastPathComponent, directory: directory,
+      derivedData: build?.derivedData,
       sessionID: environment["HANGER_SESSION_ID"].flatMap(UUID.init(uuidString:)))
   }
 }

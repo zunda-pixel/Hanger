@@ -12,10 +12,12 @@ public struct XcodeBuild: Sendable, Equatable {
   public let derivedData: String?
 
   public init?(
-    arguments: [String],
+    command: [String],
     directory: String
   ) {
-    guard Self.optionsWithoutBuilding.isDisjoint(with: arguments) else { return nil }
+    guard let arguments = Self.arguments(in: command),
+      Self.optionsWithoutBuilding.isDisjoint(with: arguments)
+    else { return nil }
     let base = URL(filePath: directory, directoryHint: .isDirectory)
     func path(after option: String) -> String? {
       guard let index = arguments.lastIndex(of: option), index + 1 < arguments.count else {
@@ -34,15 +36,40 @@ public struct XcodeBuild: Sendable, Equatable {
     }
   }
 
+  private static func arguments(in command: [String]) -> [String]? {
+    guard let executable = command.first else { return nil }
+    let arguments = Array(command.dropFirst())
+    switch URL(filePath: executable).lastPathComponent {
+    case "xcodebuild": return arguments
+    case "xcrun":
+      guard let (index, tool) = XcrunArguments.launchedTool(in: arguments), tool == "xcodebuild"
+      else { return nil }
+      return Array(arguments[(index + 1)...])
+    default: return nil
+    }
+  }
+
   private static func project(in directory: URL) -> URL {
     let contents = try? FileManager.default.contentsOfDirectory(
       at: directory, includingPropertiesForKeys: nil)
-    let projects = (contents ?? []).filter { $0.pathExtension == "xcodeproj" }
-    return projects.count == 1 ? projects[0] : directory
+    for type in ["xcodeproj", "xcworkspace"] {
+      let found = (contents ?? []).filter { $0.pathExtension == type }
+      if !found.isEmpty { return found.count == 1 ? found[0] : directory }
+    }
+    return directory
   }
 
   private static func path(of url: URL) -> String {
-    let path = url.standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
+    var existing = url.standardizedFileURL
+    var missing: [String] = []
+    while existing.pathComponents.count > 1,
+      !FileManager.default.fileExists(atPath: existing.path(percentEncoded: false))
+    {
+      missing.insert(existing.lastPathComponent, at: 0)
+      existing.deleteLastPathComponent()
+    }
+    let resolved = missing.reduce(existing.resolvingSymlinksInPath()) { $0.appending(path: $1) }
+    let path = resolved.path(percentEncoded: false)
     return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
   }
 }

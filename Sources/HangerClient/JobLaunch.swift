@@ -4,6 +4,7 @@ public import HangerCore
 
 public struct LaunchError: Error, CustomStringConvertible {
   public let description: String
+  public let exitCode: Int32
 }
 
 extension DaemonClient {
@@ -32,7 +33,9 @@ public enum ProcessImage {
     unsafe pthread_sigmask(SIG_SETMASK, &signals, nil)
     var argv = unsafe ([executable] + arguments).map { unsafe strdup($0) } + [nil]
     unsafe execvp(executable, &argv)
-    let reason = unsafe String(cString: strerror(errno))
-    return LaunchError(description: "Cannot run \(executable): \(reason)")
+    let code = errno
+    let reason = unsafe String(cString: strerror(code))
+    return LaunchError(
+      description: "Cannot run \(executable): \(reason)", exitCode: code == ENOENT ? 127 : 126)
   }
 }

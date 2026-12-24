@@ -35,7 +35,7 @@ struct ShimCommand {
   ) async -> Bool {
     let directory = FileManager.default.currentDirectoryPath
     guard let session, ProcessInfo.processInfo.environment[Job.environmentVariable] == nil,
-      let build = tool.build(arguments, directory: directory)
+      let build = XcodeBuild(command: [tool.rawValue] + arguments, directory: directory)
     else { return false }
     let job = Job(
       processID: getpid(), tool: "xcodebuild", directory: directory,

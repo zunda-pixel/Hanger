@@ -13,6 +13,7 @@ import Testing
   private func withDaemon(
     gracePeriod: Duration = .seconds(5),
     simulators: FakeSimulators = FakeSimulators([]),
+    jobs: JobQueue? = nil,
     _ body: (DaemonClient, HangerPaths) async throws -> Void
   ) async throws {
     // The usual temporary directory is too long for a socket path.
@@ -27,7 +28,7 @@ import Testing
     let homePath = home.path(percentEncoded: false)
     let environment = [
       "SHELL": "/bin/zsh", "HOME": homePath, "ZDOTDIR": homePath, "PATH": "/usr/bin:/bin",
-      "CLAUDECODE": "1",
+      "CLAUDECODE": "1", "HANGER_JOB": "1",
     ]
     let paths = HangerPaths(root: root)
     let server = DaemonServer(
@@ -36,7 +37,8 @@ import Testing
       simulators: SimulatorPool(control: simulators, pollInterval: .milliseconds(20)),
       peers: PeerService(
         paths: paths, name: root.lastPathComponent, port: 0, invitationLifetime: 60,
-        usesBonjour: false))
+        usesBonjour: false),
+      jobs: jobs)
     let (ready, continuation) = AsyncStream.makeStream(of: Void.self)
     let task = Task {
       defer { continuation.finish() }
@@ -115,7 +117,7 @@ import Testing
     try await withDaemon { client, _ in
       let session = try await client.createSession(
         request(
-          #"tty; ps -o tty= -p $$; stty size; pwd; echo "nested=[$CLAUDECODE] id=$HANGER_SESSION_ID"; exit 3"#,
+          #"tty; ps -o tty= -p $$; stty size; pwd; echo "nested=[$CLAUDECODE$HANGER_JOB] id=$HANGER_SESSION_ID"; exit 3"#,
           size: TerminalSize(columns: 101, rows: 33)))
       let attached = try await client.attach(
         to: session.id, size: TerminalSize(columns: 101, rows: 33))
@@ -345,6 +347,57 @@ import Testing
       await agent.disconnect()
       serving.cancel()
       _ = await serving.result
+    }
+  }
+
+  /// A process that runs until the test ends, standing in for a build.
+  private func withBuilds(
+    _ count: Int,
+    _ body: ([Job]) async throws -> Void
+  ) async throws {
+    let processes = (0..<count).map { _ in Process() }
+    for process in processes {
+      process.executableURL = URL(filePath: "/bin/sleep")
+      process.arguments = ["60"]
+      try process.run()
+    }
+    defer { processes.forEach { $0.terminate() } }
+    try await body(
+      processes.map { Job(processID: $0.processIdentifier, tool: "xcodebuild", directory: "/") })
+  }
+
+  @Test func makesBuildsWait() async throws {
+    struct Failure: Error {}
+    let jobs = JobQueue(pollInterval: .milliseconds(20)) { throw Failure() }
+    try await withDaemon(jobs: jobs) { client, _ in
+      try await withBuilds(2) { builds in
+        try await client.startJob(builds[0])
+        let waiting = Task { try await client.startJob(builds[1]) }
+        while try await client.jobs().waiting.isEmpty {}
+        #expect(try await client.jobs() == JobOverview(running: [builds[0]], waiting: [builds[1]]))
+        // Whoever asked is gone, so nobody may get the room it waited for.
+        waiting.cancel()
+        _ = await waiting.result
+        while try await !client.jobs().waiting.isEmpty {}
+        #expect(try await client.jobs().running == [builds[0]])
+      }
+    }
+  }
+
+  @Test func measuringForBuildsDoesNotHideWhatSessionsUse() async throws {
+    try await withDaemon { client, _ in
+      _ = try await client.createSession(request("while :; do :; done"))
+      _ = try await client.resourcesEverywhere()
+      try await withBuilds(2) { builds in
+        try await client.startJob(builds[0])
+        // Looking for room for the second one measures this Mac.
+        let second = Task { try await client.startJob(builds[1]) }
+        try await Task.sleep(for: .milliseconds(1200))
+        let usage = try await client.resourcesEverywhere().first?.resources?.sessions.first
+        #expect(try #require(usage).coreUsage > 0)
+        second.cancel()
+        _ = await second.result
+      }
     }
   }
 
