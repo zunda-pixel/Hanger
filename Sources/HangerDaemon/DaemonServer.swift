@@ -11,21 +11,25 @@ public final class DaemonServer: Sendable {
   private let paths: HangerPaths
   private let manager: SessionManager
   private let simulators: SimulatorPool
+  private let peers: PeerService
 
   public init(
     paths: HangerPaths,
     manager: SessionManager,
-    simulators: SimulatorPool = SimulatorPool()
+    simulators: SimulatorPool = SimulatorPool(),
+    peers: PeerService? = nil
   ) {
     self.paths = paths
     self.manager = manager
     self.simulators = simulators
+    self.peers = peers ?? PeerService(paths: paths)
   }
 
   public func run(onReady: @escaping @Sendable () -> Void = {}) async throws {
     try preparePrivateDirectory()
     let lock = try acquireLock()
     defer { close(lock) }
+    try await peers.open()
     let socketPath = paths.socket.path(percentEncoded: false)
     unsafe unlink(socketPath)
     defer { unsafe unlink(socketPath) }
@@ -56,6 +60,7 @@ public final class DaemonServer: Sendable {
     let result: Result<Void, any Error>
     do {
       try await withThrowingDiscardingTaskGroup { group in
+        group.addTask { await self.peers.run() }
         for try await connection in connections {
           group.addTask { await self.serve(FrameConnection(connection)) }
         }
@@ -144,6 +149,14 @@ public final class DaemonServer: Sendable {
       }
     case .releaseSimulator(let release):
       try await connection.send(Response.released(simulatorIDs: simulators.release(release)))
+    case .listHosts:
+      try await connection.send(Response.hosts(peers.hosts()))
+    case .inviteHost:
+      try await connection.send(Response.invitation(peers.invite()))
+    case .pairHost(let address, let code):
+      try await connection.send(Response.host(peers.pair(with: address, code: code)))
+    case .removeHost(let id):
+      try await connection.send(Response.host(peers.remove(id)))
     case .attach(let id, let size):
       let attachment = try await manager.attach(id, size: size)
       try? await relay(attachment, on: connection)

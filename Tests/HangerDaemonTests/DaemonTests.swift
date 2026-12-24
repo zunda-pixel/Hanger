@@ -310,7 +310,9 @@ import Testing
       let serving = Task {
         try await MCPServer(client: client, holder: .session(session.id)).run(on: far)
       }
-      let agent = Client(name: "test", version: "1")
+      // The first message is lost if it is sent before the server listens. The client then tries again.
+      let agent = Client(
+        name: "test", version: "1", configuration: .init(discoveryTimeout: .milliseconds(200)))
       try await agent.connect(transport: near)
       let unknown = try await agent.callTool(name: "sim_lease", arguments: ["device": "Watch"])
       #expect(unknown.isError)

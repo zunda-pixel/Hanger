@@ -73,6 +73,31 @@ public struct DaemonClient: Sendable {
     return ids
   }
 
+  public func hosts() async throws -> [HostStatus] {
+    guard case .hosts(let hosts) = try await request(.listHosts) else {
+      throw TransportError.unexpectedFrame
+    }
+    return hosts
+  }
+
+  public func inviteHost() async throws -> Invitation {
+    guard case .invitation(let invitation) = try await request(.inviteHost) else {
+      throw TransportError.unexpectedFrame
+    }
+    return invitation
+  }
+
+  public func pairHost(
+    at address: HostAddress,
+    code: PairingCode
+  ) async throws -> PairedHost {
+    try await host(from: .pairHost(address: address, code: code))
+  }
+
+  public func removeHost(_ id: String) async throws -> PairedHost {
+    try await host(from: .removeHost(id: id))
+  }
+
   public func attach(
     to id: UUID,
     size: TerminalSize
@@ -82,6 +107,13 @@ public struct DaemonClient: Sendable {
       case .session(let session) = try await exchange(.attach(id: id, size: size), on: connection)
     else { throw TransportError.unexpectedFrame }
     return AttachedSession(session: session, connection: connection)
+  }
+
+  private func host(from request: Request) async throws -> PairedHost {
+    guard case .host(let host) = try await self.request(request) else {
+      throw TransportError.unexpectedFrame
+    }
+    return host
   }
 
   private func session(from request: Request) async throws -> Session {

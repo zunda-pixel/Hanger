@@ -59,6 +59,30 @@ hanger session new --agent codex --continue # resume the latest conversation
 - Sessions end when `hangerd` stops. Use `--continue` or `--resume` to pick the conversation up again.
 - Keep `hangerd` and `hanger-shim` next to `hanger`, and run `hanger daemon install` again after moving them.
 
+## Pairing Macs
+
+Run this on one Mac. It prints a code that works once, for ten minutes.
+
+```sh
+hanger host invite
+```
+
+Then run this on the other one, with the first Mac's name or address:
+
+```sh
+hanger host pair mac-studio.local XXXX-XXXX-XXXX-XXXX
+hanger host list
+hanger host remove "Mac Studio"             # run it on both Macs
+```
+
+- **A paired Mac can run any command on the other one, as you.** Only pair Macs you own.
+- Macs talk over TLS, and each accepts only the certificates it saw while pairing. Their keys are in
+  `hangerd`'s own directory, which only you can read.
+- `hangerd` listens on port 7423, or the `HANGER_PORT` set when you ran `hanger daemon install`, only while an invitation is open or a Mac is paired. It
+  turns away addresses outside the local network and Tailscale.
+- For Macs on different networks, install [Tailscale](https://tailscale.com) on both, and use the name or
+  the 100.x address it gives them.
+
 ## Sharing simulators
 
 ```sh

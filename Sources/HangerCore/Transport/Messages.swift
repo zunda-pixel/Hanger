@@ -68,6 +68,10 @@ public enum Request: Codable, Sendable, Equatable {
   case listSimulators
   case takeSimulator(SimulatorRequest)
   case releaseSimulator(SimulatorRelease)
+  case listHosts
+  case inviteHost
+  case pairHost(address: HostAddress, code: PairingCode)
+  case removeHost(id: String)
 }
 
 public enum AttachControl: Codable, Sendable, Equatable {
@@ -82,5 +86,8 @@ public enum Response: Codable, Sendable, Equatable {
   case simulators(SimulatorOverview)
   case simulator(SimulatorDevice)
   case released(simulatorIDs: [String])
+  case hosts([HostStatus])
+  case host(PairedHost)
+  case invitation(Invitation)
   case failure(message: String)
 }

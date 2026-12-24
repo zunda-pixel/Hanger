@@ -5,7 +5,7 @@ public enum Frame: Sendable, Equatable {
   case bytes(Data)
 
   static let headerLength = 5
-  static let maximumPayloadLength = 16 * 1024 * 1024
+  public static let maximumPayloadLength = 16 * 1024 * 1024
 
   var payload: Data {
     switch self {

@@ -47,16 +47,20 @@ public final class FrameConnection: Sendable {
     try await send(.message(JSONEncoder().encode(message)))
   }
 
-  public func receive() async throws -> Frame? {
+  public func receive(limit: Int = Frame.maximumPayloadLength) async throws -> Frame? {
     guard let header = try await read(count: Frame.headerLength) else { return nil }
     let parsed = try Frame.Header(header)
+    guard parsed.length <= limit else { throw TransportError.frameTooLarge }
     guard parsed.length > 0 else { return parsed.frame(payload: Data()) }
     guard let payload = try await read(count: parsed.length) else { throw TransportError.closed }
     return parsed.frame(payload: payload)
   }
 
-  public func receive<Message: Decodable>(_ type: Message.Type) async throws -> Message {
-    switch try await receive() {
+  public func receive<Message: Decodable>(
+    _ type: Message.Type,
+    limit: Int = Frame.maximumPayloadLength
+  ) async throws -> Message {
+    switch try await receive(limit: limit) {
     case .message(let data): return try JSONDecoder().decode(type, from: data)
     case .bytes: throw TransportError.unexpectedFrame
     case nil: throw TransportError.closed
