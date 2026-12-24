@@ -80,6 +80,13 @@ public struct DaemonClient: Sendable {
     return hosts
   }
 
+  public func nearbyHosts() async throws -> [NearbyHost] {
+    guard case .nearbyHosts(let hosts) = try await request(.listNearbyHosts) else {
+      throw TransportError.unexpectedFrame
+    }
+    return hosts
+  }
+
   public func inviteHost() async throws -> Invitation {
     guard case .invitation(let invitation) = try await request(.inviteHost) else {
       throw TransportError.unexpectedFrame
@@ -88,10 +95,10 @@ public struct DaemonClient: Sendable {
   }
 
   public func pairHost(
-    at address: HostAddress,
+    _ target: PairingTarget,
     code: PairingCode
   ) async throws -> PairedHost {
-    try await host(from: .pairHost(address: address, code: code))
+    try await host(from: .pairHost(target, code: code))
   }
 
   public func removeHost(_ id: String) async throws -> PairedHost {

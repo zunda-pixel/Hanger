@@ -151,10 +151,12 @@ public final class DaemonServer: Sendable {
       try await connection.send(Response.released(simulatorIDs: simulators.release(release)))
     case .listHosts:
       try await connection.send(Response.hosts(peers.hosts()))
+    case .listNearbyHosts:
+      try await connection.send(Response.nearbyHosts(peers.nearbyHosts()))
     case .inviteHost:
       try await connection.send(Response.invitation(peers.invite()))
-    case .pairHost(let address, let code):
-      try await connection.send(Response.host(peers.pair(with: address, code: code)))
+    case .pairHost(let target, let code):
+      try await connection.send(Response.host(peers.pair(with: target, code: code)))
     case .removeHost(let id):
       try await connection.send(Response.host(peers.remove(id)))
     case .attach(let id, let size):

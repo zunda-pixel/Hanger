@@ -7,7 +7,7 @@ struct HostCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "host",
     abstract: "Pair this Mac with your other Macs.",
-    subcommands: [List.self, Invite.self, Pair.self, Remove.self]
+    subcommands: [List.self, Nearby.self, Invite.self, Pair.self, Remove.self]
   )
 
   struct List: AsyncParsableCommand {
@@ -16,6 +16,20 @@ struct HostCommand: AsyncParsableCommand {
     func run() async throws {
       let hosts = try await DaemonClient().hosts()
       print(hosts.isEmpty ? "No paired Macs." : HostTable.render(hosts))
+    }
+  }
+
+  struct Nearby: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Look for Macs on the local network.",
+      discussion: "Shows Macs that have an invitation open, or are paired with a Mac.")
+
+    func run() async throws {
+      let hosts = try await DaemonClient().nearbyHosts()
+      print(
+        hosts.isEmpty
+          ? "No Macs found. Run `hanger host invite` on the other Mac first."
+          : HostTable.render(hosts))
     }
   }
 
@@ -32,7 +46,11 @@ struct HostCommand: AsyncParsableCommand {
       let port = invitation.port == HostAddress.defaultPort ? "" : ":\(invitation.port)"
       print(
         """
-        On the other Mac, run this with this Mac's name or address:
+        On a Mac on the same network, run:
+
+          hanger host pair \(HostTable.shortID(invitation.hostID)) \(invitation.code)
+
+        Over Tailscale, use this Mac's Tailscale name or address:
 
           hanger host pair <address>\(port) \(invitation.code)
         """)
@@ -44,21 +62,20 @@ struct HostCommand: AsyncParsableCommand {
       abstract: "Pair with a Mac that ran `hanger host invite`.",
       discussion: "Each Mac can then run any command on the other one, as you.")
 
-    @Argument(help: "The other Mac's name or address, with :port if it is not the usual one.")
+    @Argument(help: "The other Mac's name in `hanger host nearby`, or its address, with :port if it is not the usual one.")
     var address: String
 
     @Argument(help: "The code it shows. Leave it out to be asked for it.")
     var code: String?
 
     func run() async throws {
-      guard let address = HostAddress(address) else {
-        throw ValidationError("“\(address)” is not a name or an address.")
-      }
       if code == nil { print("Code: ", terminator: "") }
       guard let code = PairingCode(code ?? readLine() ?? "") else {
         throw ValidationError("A code has \(PairingCode.length) letters and digits.")
       }
-      let host = try await DaemonClient().pairHost(at: address, code: code)
+      let client = DaemonClient()
+      let target = try await HostTable.target(address) { try await client.nearbyHosts() }
+      let host = try await client.pairHost(target, code: code)
       print("Paired with \(host.name).")
     }
   }
@@ -85,10 +102,49 @@ enum HostTable {
       [["ID", "NAME", "STATE", "ADDRESS"]]
         + hosts.map {
           [
-            String($0.host.id.prefix(8)), $0.host.name, $0.isReachable ? "online" : "offline",
+            shortID($0.host.id), $0.host.name, $0.isReachable ? "online" : "offline",
             $0.host.address.description,
           ]
         })
+  }
+
+  private static let shortIDLength = 8
+
+  static func shortID(_ id: String) -> String { String(id.prefix(shortIDLength)) }
+
+  static func render(_ hosts: [NearbyHost]) -> String {
+    let longest = hosts.map(\.id.count).max() ?? 0
+    let length =
+      (shortIDLength...max(shortIDLength, longest)).first { length in
+        Set(hosts.map { $0.id.prefix(length) }).count == Set(hosts.map(\.id)).count
+      } ?? longest
+    return Columns.align(
+      [["ID", "NAME", "PAIRED"]]
+        + hosts.map { [String($0.id.prefix(length)), $0.name, $0.isPaired ? "yes" : "no"] })
+  }
+
+  static func target(
+    _ text: String,
+    nearby: () async throws -> [NearbyHost]
+  ) async throws -> PairingTarget {
+    let address = HostAddress(text)
+    let found: [NearbyHost]
+    do {
+      found = try await nearby()
+    } catch where address != nil {
+      found = []
+    }
+    let matches = found.filter {
+      $0.name.caseInsensitiveCompare(text) == .orderedSame || ($0.id.hasPrefix(text) && text.count >= shortIDLength)
+    }
+    if matches.count > 1 {
+      throw ValidationError("Several Macs are called “\(text)”. Use the ID in `hanger host nearby`.")
+    }
+    if let match = matches.first { return .nearby(id: match.id) }
+    guard let address else {
+      throw ValidationError("No Mac called “\(text)” was found. See `hanger host nearby`.")
+    }
+    return .address(address)
   }
 
   static func find(

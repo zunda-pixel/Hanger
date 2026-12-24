@@ -1,8 +1,11 @@
 import Foundation
+import HangerCore
 import Network
 import Security
 
 enum PeerNetwork {
+  private static let maximumAttemptCount = 16
+
   static func isAllowed(_ endpoint: NWEndpoint) -> Bool {
     guard case .hostPort(let host, _) = endpoint else { return false }
     switch host {
@@ -13,6 +16,12 @@ enum PeerNetwork {
       return address.isLoopback || address.isLinkLocal || bytes[0] & 0xFE == 0xFC
     default: return false
     }
+  }
+
+  static func name(of host: NWEndpoint.Host) -> String {
+    let name = "\(host)"
+    guard case .ipv4 = host else { return name }
+    return String(name.prefix { $0 != "%" })
   }
 
   static func isLiteral(_ name: String) -> Bool {
@@ -29,7 +38,7 @@ enum PeerNetwork {
   static func parameters(
     identity: HostIdentity,
     isServer: Bool,
-    usesIPv4: Bool = false,
+    ipVersion: NWProtocolIP.Options.Version = .any,
     admits: @escaping @Sendable (String) -> Bool
   ) throws -> NWParameters {
     guard let local = sec_identity_create(try identity.secIdentity()) else {
@@ -55,11 +64,60 @@ enum PeerNetwork {
     tcp.enableKeepalive = true
     tcp.connectionTimeout = 10
     let parameters = NWParameters(tls: tls, tcp: tcp)
-    if usesIPv4 {
-      let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options
-      ip?.version = .v4
-    }
+    let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options
+    ip?.version = ipVersion
     return parameters
+  }
+
+  static func connect(
+    to endpoints: [NWEndpoint],
+    identity: HostIdentity,
+    admits: @escaping @Sendable (String) -> Bool
+  ) async throws -> NWConnection {
+    var candidates = try endpoints.flatMap { endpoint in
+      let versions: [NWProtocolIP.Options.Version] = isLiteral(endpoint) ? [.any] : [.v4, .v6]
+      return try versions.map { version in
+        NWConnection(
+          to: endpoint,
+          using: try parameters(
+            identity: identity, isServer: false, ipVersion: version, admits: admits))
+      }
+    }[...]
+    let timeLimit: Duration = candidates.count > maximumAttemptCount ? .seconds(2) : .seconds(60)
+    return try await withThrowingTaskGroup(of: NWConnection.self) { group in
+      func attemptNext() {
+        guard let connection = candidates.popFirst() else { return }
+        group.addTask {
+          do {
+            try await withDeadline(timeLimit) { try await FrameConnection(connection).start() }
+            return connection
+          } catch {
+            connection.cancel()
+            throw error
+          }
+        }
+      }
+      for _ in 0..<maximumAttemptCount { attemptNext() }
+      var failure: any Error = TransportError.closed
+      while let result = await group.nextResult() {
+        switch result {
+        case .success(let connection):
+          group.cancelAll()
+          while let late = await group.nextResult() { try? late.get().cancel() }
+          return connection
+        case .failure(let error):
+          failure = error
+          if !Task.isCancelled { attemptNext() }
+        }
+      }
+      throw failure
+    }
+  }
+
+  private static func isLiteral(_ endpoint: NWEndpoint) -> Bool {
+    guard case .hostPort(let host, _) = endpoint else { return false }
+    if case .name = host { return false }
+    return true
   }
 
   static func peerFingerprint(of connection: NWConnection) -> String? {
