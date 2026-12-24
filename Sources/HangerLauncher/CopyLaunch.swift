@@ -8,6 +8,14 @@ public enum CopyEvent: Sendable, Equatable {
   case sending(repository: String, byteCount: Int64)
 }
 
+public struct LeftoverError: Error, Equatable, CustomStringConvertible {
+  public let description: String
+
+  public init(description: String) {
+    self.description = description
+  }
+}
+
 extension DaemonClient {
   public func startSession(
     _ request: SessionRequest,
@@ -16,7 +24,12 @@ extension DaemonClient {
     try Task.checkCancellation()
     let session = try await Task { try await createSession(request) }.value
     if await accept() { return session }
-    _ = try? await Task { try await stopSession(session.id) }.value
+    do {
+      _ = try await Task { try await stopSession(session.id) }.value
+    } catch {
+      throw LeftoverError(
+        description: "The session in \(session.workingDirectory) could not be stopped. \(error)")
+    }
     throw CancellationError()
   }
 
@@ -35,8 +48,15 @@ extension DaemonClient {
       request.workingDirectory = copy.directory
       return try await startSession(request, accept: accept)
     } catch {
-      _ = try? await Task { try await removeWorkspace(copy.id) }.value
-      throw error
+      let cause = error
+      do {
+        _ = try await Task { try await removeWorkspace(copy.id) }.value
+      } catch {
+        let reason = cause is CancellationError ? "" : "\(cause)\n"
+        throw LeftoverError(
+          description: "\(reason)The copy in \(copy.path) was not removed. \(error)")
+      }
+      throw cause
     }
   }
 

@@ -16,6 +16,7 @@ final class NewSessionViewController: NSViewController {
   private let hosts: [HostSummary]
   private let start: Start
   private let onStart: (StartedSession, SessionDraft, [String]) -> Void
+  private let onLeftover: (LeftoverError) -> Void
   private var places: [SessionDraft.Place] = []
   private var starting: Task<Void, Never>?
   private var isCancelled = false
@@ -36,12 +37,14 @@ final class NewSessionViewController: NSViewController {
     draft: SessionDraft,
     hosts: [HostSummary],
     start: @escaping Start,
-    onStart: @escaping (StartedSession, SessionDraft, [String]) -> Void
+    onStart: @escaping (StartedSession, SessionDraft, [String]) -> Void,
+    onLeftover: @escaping (LeftoverError) -> Void
   ) {
     self.draft = draft
     self.hosts = hosts
     self.start = start
     self.onStart = onStart
+    self.onLeftover = onLeftover
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -203,7 +206,7 @@ final class NewSessionViewController: NSViewController {
     draft.branch = branchField.stringValue
     show("Starting…")
     let (events, continuation) = AsyncStream.makeStream(of: CopyEvent.self)
-    starting = Task { [weak self, draft, start] in
+    starting = Task { [weak self, draft, start, onLeftover] in
       async let result = Self.result {
         defer { continuation.finish() }
         return try await start(draft) {
@@ -222,7 +225,11 @@ final class NewSessionViewController: NSViewController {
         }
       }
       let outcome = await result
-      self?.finish(outcome, skipped: skipped)
+      if let self, !isCancelled {
+        finish(outcome, skipped: skipped)
+      } else if case .failure(let error as LeftoverError) = outcome {
+        onLeftover(error)
+      }
     }
     update()
   }
@@ -241,7 +248,6 @@ final class NewSessionViewController: NSViewController {
     _ outcome: Result<StartedSession, any Error>,
     skipped: [String]
   ) {
-    guard !isCancelled else { return }
     starting = nil
     switch outcome {
     case .success(let session):

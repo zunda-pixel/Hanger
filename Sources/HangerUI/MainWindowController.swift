@@ -1,6 +1,7 @@
 import AppKit
 import HangerClient
 import HangerCore
+import HangerLauncher
 import Observation
 
 final class MainWindowController: NSWindowController, NSWindowDelegate {
@@ -151,6 +152,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         onStart: { [weak self] session, draft, skipped in
           self?.lastDraft = draft
           Task.immediate { [weak self] in await self?.open(session, skipped: skipped) }
+        },
+        onLeftover: { [weak self] error in
+          guard let window = self?.window else { return }
+          let alert = NSAlert()
+          alert.alertStyle = .warning
+          alert.messageText = "Something was left behind after cancelling."
+          alert.informativeText = error.description
+          alert.beginSheetModal(for: window)
         }))
   }
 

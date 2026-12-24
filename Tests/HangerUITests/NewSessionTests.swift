@@ -29,10 +29,11 @@ import Testing
     _ draft: SessionDraft = SessionDraft(),
     hosts: [HostSummary],
     start: @escaping NewSessionViewController.Start = { _, _, _ in throw Failure() },
-    onStart: @escaping (StartedSession, SessionDraft, [String]) -> Void = { _, _, _ in }
+    onStart: @escaping (StartedSession, SessionDraft, [String]) -> Void = { _, _, _ in },
+    onLeftover: @escaping (LeftoverError) -> Void = { _ in }
   ) -> NewSessionViewController {
     let sheet = NewSessionViewController(
-      draft: draft, hosts: hosts, start: start, onStart: onStart)
+      draft: draft, hosts: hosts, start: start, onStart: onStart, onLeftover: onLeftover)
     sheet.loadViewIfNeeded()
     return sheet
   }
@@ -190,9 +191,12 @@ import Testing
   }
 
   /// A stand-in for the agent and a repository.
-  private func prepare(_ test: TestDaemon) async throws -> (source: URL, git: Git) {
+  private func prepare(
+    _ test: TestDaemon,
+    script: String = "sleep 60"
+  ) async throws -> (source: URL, git: Git) {
     let agent = test.tools.appending(path: "claude")
-    try Data("#!/bin/sh\nsleep 60\n".utf8).write(to: agent)
+    try Data("#!/bin/sh\n\(script)\n".utf8).write(to: agent)
     try FileManager.default.setAttributes(
       [.posixPermissions: 0o755], ofItemAtPath: agent.path(percentEncoded: false))
     let source = test.root.appending(path: "source", directoryHint: .isDirectory)
@@ -277,6 +281,51 @@ import Testing
         }
       }
     }
+  }
+
+  @Test func tellsWhereACopyWithChangesWasKept() async throws {
+    try await withDaemon { client, test in
+      let (source, _) = try await prepare(
+        test, script: "echo work > work.txt; touch ../../../written; sleep 60")
+      let written = test.root.appending(path: "written").path(percentEncoded: false)
+      var draft = SessionDraft()
+      draft.folder = source
+      draft.usesCopy = true
+      let error = await #expect(throws: LeftoverError.self) {
+        try await draft.start(
+          on: client, environment: test.environment,
+          accept: {
+            while !FileManager.default.fileExists(atPath: written) {
+              try? await Task.sleep(for: .milliseconds(5))
+            }
+            return false
+          }
+        ) { _ in }
+      }
+      let copy = try #require(try await client.workspaces().first?.workspace)
+      #expect(error?.description.contains(copy.path) == true)
+      #expect(FileManager.default.fileExists(atPath: copy.path + "/work.txt"))
+      #expect(try await client.sessions().allSatisfy { !$0.state.isAlive })
+    }
+  }
+
+  @Test func reportsLeftoversEvenAfterTheSheetIsGone() async throws {
+    let (gate, opener) = AsyncStream.makeStream(of: Void.self)
+    let leftover = LeftoverError(description: "The copy was not removed.")
+    var reported: LeftoverError?
+    var sheet: NewSessionViewController? = sheet(hosts: [host(nil)]) { _, _, _ in
+      await Task { for await _ in gate { break } }.value
+      throw leftover
+    } onLeftover: {
+      reported = $0
+    }
+    sheet?.choose(folder)
+    sheet?.startButton.performClick(nil)
+    sheet?.cancelButton.performClick(nil)
+    sheet = nil
+    opener.yield()
+    try await wait("the report") { reported != nil }
+    #expect(reported == leftover)
   }
 
   @Test func opensTheNewSession() async throws {
