@@ -1,6 +1,7 @@
 import Foundation
 import HangerClient
 import HangerCore
+import os
 
 struct SessionNotice: Equatable {
   let row: SidebarRow.ID
@@ -38,6 +39,8 @@ final class SessionWatcher {
   private var states: [String: [UUID: SessionState]] = [:]
   private var expectedEnds: Set<UUID> = []
   private var isPrepared = false
+  private(set) var problem: String?
+  private let logger = Logger(subsystem: "io.github.zunda-pixel.Hanger", category: "sessions")
   private var watching: Task<Void, Never>?
   private var activity: (any NSObjectProtocol)?
 
@@ -82,7 +85,24 @@ final class SessionWatcher {
   func viewed(_ row: SidebarRow.ID) { notifier.withdraw(row) }
 
   func refresh() async {
-    guard let hosts = try? await load(), !Task.isCancelled else { return }
+    do {
+      let hosts = try await load()
+      guard !Task.isCancelled else { return }
+      problem = nil
+      update(hosts)
+    } catch {
+      guard !Task.isCancelled else { return }
+      record("\(error)")
+    }
+  }
+
+  private func record(_ new: String) {
+    guard new != problem else { return }
+    problem = new
+    logger.error("Sessions can't be watched, so nothing is notified: \(new, privacy: .public)")
+  }
+
+  private func update(_ hosts: [HostSessions]) {
     let ids = Set(hosts.map { $0.host?.id ?? HostSummary.localID })
     for (host, sessions) in states where !ids.contains(host) {
       states[host] = nil

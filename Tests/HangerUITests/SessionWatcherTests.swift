@@ -25,7 +25,7 @@ import UserNotifications
     func withdraw(_ row: SidebarRow.ID) { withdrawn.append(row) }
   }
 
-  private struct Failure: Error {}
+  private struct Failure: Error, CustomStringConvertible { let description = "No answer." }
 
   private final class Source: Sendable {
     private let hosts = Mutex<[HostSessions]?>([])
@@ -96,9 +96,13 @@ import UserNotifications
     await show([id: .waitingForInput], on: studio, to: watcher)
     source.set([HostSessions(host: studio, sessions: nil)])
     await watcher.refresh()
+    #expect(watcher.problem == nil)
     source.set(nil)
     await watcher.refresh()
+    // Nobody may be looking at the window, so the reason has to be on record.
+    #expect(watcher.problem == "No answer.")
     await show([id: .waitingForInput], on: studio, to: watcher)
+    #expect(watcher.problem == nil)
     #expect(recorder.titles.count == 1)
     await show([id: .exited(code: 0)], on: studio, to: watcher)
     #expect(recorder.titles.count == 2)
