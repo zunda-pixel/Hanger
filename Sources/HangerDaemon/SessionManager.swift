@@ -64,7 +64,7 @@ public actor SessionManager {
 
   func create(
     _ request: SessionRequest,
-    repositoryName: String? = nil
+    name: String? = nil
   ) throws -> Session {
     guard !isShuttingDown else { throw SessionError.shuttingDown }
     var isDirectory: ObjCBool = false
@@ -77,7 +77,7 @@ public actor SessionManager {
 
     let session = Session(
       agent: request.agent, workingDirectory: request.workingDirectory,
-      repositoryName: repositoryName)
+      name: name)
     let shell = LoginShell(environment: environment)
     let base = LoginShell.environment(from: environment, sessionID: session.id.uuidString)
     let command = try request.agentCommand(

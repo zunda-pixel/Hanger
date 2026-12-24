@@ -231,6 +231,13 @@ import Testing
       #expect(sessions.first { $0.id == copied.id }?.workingDirectory == workspace.path)
       // A copy lives in a folder named after its ID, which means nothing to the user.
       #expect(sessions.map { SessionSummary($0, on: nil).title } == ["source", "source"])
+      // A folder inside a copy keeps its own name, as it does without a copy.
+      let folder = workspace.path + "/Sub"
+      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+      let inside = try await client.createSession(
+        SessionRequest(agent: .claude, workingDirectory: folder))
+      #expect(SessionSummary(inside, on: nil).title == "Sub")
+      _ = try await client.stopSession(inside.id)
       for session in sessions { _ = try await client.stopSession(session.id) }
 
       // The system refuses arguments this long. A copy without a session would only take up space.
