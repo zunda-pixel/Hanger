@@ -3,8 +3,8 @@
 Run Claude Code and Codex across several Macs, and let them share the iOS simulators you already have.
 
 > [!NOTE]
-> Hanger is at an early stage. It can run agent sessions and share simulators on one Mac. Using several
-> Macs comes next. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
+> Hanger is at an early stage. It can run agent sessions on paired Macs and share simulators within each
+> Mac. Choosing a Mac and sending your code to it come next. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
 
 ## Why
 
@@ -41,7 +41,8 @@ swift build -c release
 .build/release/hanger session new --agent claude --repo ~/src/my-app
 ```
 
-Press Control-] to detach. The agent keeps running, and any terminal on this Mac can pick it up again.
+Press Control-] to detach. The agent keeps running, and any terminal on this Mac or a paired one can pick it
+up again.
 
 ```sh
 hanger session list
@@ -79,12 +80,24 @@ hanger host remove "Mac Studio"             # run it on both Macs
 - **A paired Mac can run any command on the other one, as you.** Only pair Macs you own.
 - Macs talk over TLS, and each accepts only the certificates it saw while pairing. Their keys are in
   `hangerd`'s own directory, which only you can read.
-- `hangerd` listens on port 7423, or the `HANGER_PORT` set when you ran `hanger daemon install`, only while an invitation is open or a Mac is paired. It
-  turns away addresses outside the local network and Tailscale.
+- `hangerd` listens only while an invitation is open or a Mac is paired. It uses port 7423, or the
+  `HANGER_PORT` set when you ran `hanger daemon install`, and turns away addresses outside the local network
+  and Tailscale.
 - Macs on the same network find each other with Bonjour, even after an address changes. While `hangerd`
   listens, anyone on the network can see the Mac's name and that it runs Hanger.
 - For Macs on different networks, install [Tailscale](https://tailscale.com) on both, and use the name or
   the 100.x address it gives them: `hanger host pair mac-studio.tail1234.ts.net XXXX-…`.
+
+Once Macs are paired, start sessions on either of them and use them from both:
+
+```sh
+hanger session new --on "Mac Studio" --agent claude --repo ~/src/my-app
+hanger session list                         # sessions on every paired Mac
+hanger session attach 1a2b                  # wherever it runs
+```
+
+- The directory must already exist on the other Mac, at the same path.
+- A session keeps running on its Mac when the connection drops. Attach again to continue.
 
 ## Sharing simulators
 

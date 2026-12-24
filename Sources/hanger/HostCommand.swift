@@ -90,7 +90,7 @@ struct HostCommand: AsyncParsableCommand {
 
     func run() async throws {
       let client = DaemonClient()
-      let match = try HostTable.find(host, in: try await client.hosts().map(\.host))
+      let match = try HostTable.find(host, in: try await client.pairedHosts())
       print("Removed \(try await client.removeHost(match.id).name).")
     }
   }

@@ -19,6 +19,7 @@ public struct PairingRequest: Codable, Sendable, Equatable {
 public enum PeerRequest: Codable, Sendable, Equatable {
   case pair(PairingRequest)
   case status
+  case request(Request)
 }
 
 public enum PeerResponse: Codable, Sendable, Equatable {

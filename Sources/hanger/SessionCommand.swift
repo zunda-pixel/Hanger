@@ -18,6 +18,9 @@ struct SessionCommand: AsyncParsableCommand {
     @Option(help: "The agent to run.")
     var agent: AgentKind
 
+    @Option(help: "The paired Mac to run on, by name or ID. The directory must exist there.")
+    var on: String?
+
     @Option(help: "The directory to work in.", completion: .directory)
     var repo = "."
 
@@ -44,7 +47,8 @@ struct SessionCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-      let client = DaemonClient()
+      let hosts = on == nil ? [] : try await DaemonClient().pairedHosts()
+      let client = DaemonClient(hostID: try on.map { try HostTable.find($0, in: hosts).id })
       let directory = URL(filePath: repo, directoryHint: .isDirectory).standardizedFileURL
       var path = directory.path(percentEncoded: false)
       if path.count > 1, path.hasSuffix("/") { path.removeLast() }
@@ -68,12 +72,13 @@ struct SessionCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "List sessions.")
 
     func run() async throws {
-      let sessions = try await DaemonClient().sessions()
-      if sessions.isEmpty {
+      let hosts = try await DaemonClient().sessionsEverywhere()
+      if hosts.allSatisfy({ $0.sessions?.isEmpty ?? true }) {
         print("No sessions.")
       } else {
-        print(SessionTable.render(sessions))
+        print(SessionTable.render(hosts))
       }
+      SessionTable.warnAboutUnreachable(hosts)
     }
   }
 
@@ -88,8 +93,7 @@ struct SessionCommand: AsyncParsableCommand {
     func validate() throws { try Terminal.requireInteractive() }
 
     func run() async throws {
-      let client = DaemonClient()
-      let session = try SessionTable.find(id, in: try await client.sessions())
+      let (session, client) = try await SessionTable.locate(id)
       try await Terminal.attach(to: session.id, client: client)
     }
   }
@@ -101,8 +105,7 @@ struct SessionCommand: AsyncParsableCommand {
     var id: String
 
     func run() async throws {
-      let client = DaemonClient()
-      let session = try SessionTable.find(id, in: try await client.sessions())
+      let (session, client) = try await SessionTable.locate(id)
       let stopped = try await client.stopSession(session.id)
       print("\(SessionTable.shortID(stopped)) \(SessionTable.describe(stopped.state))")
     }
@@ -110,8 +113,10 @@ struct SessionCommand: AsyncParsableCommand {
 }
 
 enum SessionTable {
+  private static let shortIDLength = 8
+
   static func shortID(_ session: Session) -> String {
-    String(session.id.uuidString.prefix(8)).lowercased()
+    String(session.id.uuidString.prefix(shortIDLength)).lowercased()
   }
 
   static func describe(_ state: SessionState) -> String {
@@ -122,18 +127,45 @@ enum SessionTable {
     }
   }
 
-  static func render(_ sessions: [Session]) -> String {
-    let rows =
-      [["ID", "AGENT", "STATE", "STARTED", "DIRECTORY"]]
-      + sessions.map {
-        [
-          shortID($0), $0.agent.rawValue, describe($0.state),
-          $0.createdAt.formatted(.iso8601.year().month().day().dateTimeSeparator(.space)
-            .time(includingFractionalSeconds: false)),
-          $0.workingDirectory,
-        ]
+  static func render(_ hosts: [HostSessions]) -> String {
+    let showsHosts = hosts.count > 1
+    let rows = hosts.flatMap { host in
+      (host.sessions ?? []).map { session in
+        [shortID(session), session.agent.rawValue, describe(session.state)]
+          + (showsHosts ? [host.host?.name ?? "this Mac"] : [])
+          + [
+            session.createdAt.formatted(
+              .iso8601.year().month().day().dateTimeSeparator(.space)
+                .time(includingFractionalSeconds: false)),
+            session.workingDirectory,
+          ]
       }
-    return Columns.align(rows)
+    }
+    let header =
+      ["ID", "AGENT", "STATE"] + (showsHosts ? ["HOST"] : []) + ["STARTED", "DIRECTORY"]
+    return Columns.align([header] + rows)
+  }
+
+  static func warnAboutUnreachable(_ hosts: [HostSessions]) {
+    for case (let host?, nil) in hosts.map({ ($0.host, $0.sessions) }) {
+      FileHandle.standardError.write(Data("\(host.name) could not be reached.\n".utf8))
+    }
+  }
+
+  static func locate(_ prefix: String) async throws -> (Session, DaemonClient) {
+    let client = DaemonClient()
+    if prefix.count >= shortIDLength, let session = try? find(prefix, in: await client.sessions()) {
+      return (session, client)
+    }
+    let hosts = try await client.sessionsEverywhere()
+    do {
+      let session = try find(prefix, in: hosts.flatMap { $0.sessions ?? [] })
+      let owner = hosts.first { $0.sessions?.contains { $0.id == session.id } == true }
+      return (session, client.on(owner?.host?.id))
+    } catch {
+      warnAboutUnreachable(hosts)
+      throw error
+    }
   }
 
   static func find(

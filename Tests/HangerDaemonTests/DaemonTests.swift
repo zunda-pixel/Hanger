@@ -33,7 +33,10 @@ import Testing
     let server = DaemonServer(
       paths: paths,
       manager: SessionManager(environment: environment, stopGracePeriod: gracePeriod),
-      simulators: SimulatorPool(control: simulators, pollInterval: .milliseconds(20)))
+      simulators: SimulatorPool(control: simulators, pollInterval: .milliseconds(20)),
+      peers: PeerService(
+        paths: paths, name: root.lastPathComponent, port: 0, invitationLifetime: 60,
+        usesBonjour: false))
     let (ready, continuation) = AsyncStream.makeStream(of: Void.self)
     let task = Task {
       defer { continuation.finish() }
@@ -365,6 +368,107 @@ import Testing
       #expect(try await state(after: .running, by: "a") == .running)
       #expect(try await state(after: .waiting, by: "b") == .waitingForInput)
       #expect(try await state(after: .prompted) == .running)
+    }
+  }
+
+  private func withPairedDaemons(
+    _ body: (DaemonClient, DaemonClient, PairedHost) async throws -> Void
+  ) async throws {
+    try await withDaemon { near, _ in
+      try await withDaemon { far, _ in
+        let invitation = try await far.inviteHost()
+        let address = HostAddress(name: "127.0.0.1", port: invitation.port)
+        let host = try await near.pairHost(.address(address), code: invitation.code)
+        try await body(near, far, host)
+      }
+    }
+  }
+
+  @Test func usesSessionsOnAnotherMac() async throws {
+    try await withPairedDaemons { near, far, host in
+      let remote = near.on(host.id)
+      let session = try await remote.createSession(request("read a; echo got-$a; read b; exit 7"))
+      #expect(try await near.sessions().isEmpty)
+      #expect(try await far.sessions().map(\.id) == [session.id])
+      let everywhere = try await near.sessionsEverywhere()
+      #expect(everywhere.map(\.host) == [nil, host])
+      #expect(everywhere.map { $0.sessions?.map(\.id) } == [[], [session.id]])
+
+      let first = try await remote.attach(to: session.id, size: .standard)
+      try await first.send(Data("one\n".utf8))
+      _ = try await read(first, until: "got-one")
+      first.detach()
+
+      // The session outlives the connection, and its owner sees the same one.
+      let second = try await far.attach(to: session.id, size: .standard)
+      _ = try await read(second, until: "got-one")
+      let third = try await remote.attach(to: session.id, size: .standard)
+      try await third.send(Data("two\n".utf8))
+      var last: AttachedSession.Event?
+      while let event = try await third.nextEvent() {
+        last = event
+        if case .exited = event { break }
+      }
+      #expect(last == .exited(code: 7))
+      second.detach()
+      third.detach()
+    }
+  }
+
+  @Test func reportsErrorsFromAnotherMac() async throws {
+    try await withPairedDaemons { near, _, host in
+      let remote = near.on(host.id)
+      await #expect(throws: DaemonClientError.self) { try await remote.stopSession(UUID()) }
+      // A paired Mac uses this Mac's sessions, but does not manage who else is paired.
+      await #expect(throws: DaemonClientError.self) { try await remote.inviteHost() }
+      await #expect(throws: DaemonClientError.self) { try await remote.on(host.id).hosts() }
+      await #expect(throws: DaemonClientError.self) { try await near.on("unknown").sessions() }
+    }
+  }
+
+  @Test func removingAMacDisconnectsIt() async throws {
+    try await withPairedDaemons { near, far, host in
+      let remote = near.on(host.id)
+      let session = try await remote.createSession(request("echo ready; read line"))
+      let attached = try await remote.attach(to: session.id, size: .standard)
+      _ = try await read(attached, until: "ready")
+      let guest = try #require(try await far.hosts().first?.host)
+      _ = try await far.removeHost(guest.id)
+      while (try? await attached.nextEvent()) != nil {}
+      #expect(try await far.sessions().first?.state == .running)
+      #expect(try await near.sessionsEverywhere().last?.sessions == nil)
+      await #expect(throws: DaemonClientError.self) { try await remote.sessions() }
+    }
+  }
+
+  @Test func removingAMacEndsWhatThisMacOpenedThere() async throws {
+    try await withPairedDaemons { near, far, host in
+      let remote = near.on(host.id)
+      let session = try await remote.createSession(request("echo ready; read line"))
+      let attached = try await remote.attach(to: session.id, size: .standard)
+      _ = try await read(attached, until: "ready")
+      _ = try await near.removeHost(host.id)
+      while (try? await attached.nextEvent()) != nil {}
+      #expect(try await far.sessions().first?.state == .running)
+      #expect(try await near.pairedHosts().isEmpty)
+    }
+  }
+
+  @Test func explainsWhenTheOtherMacNoLongerKnowsThisOne() async throws {
+    try await withPairedDaemons { near, far, host in
+      try await withDaemon { another, _ in
+        // Another pairing keeps the far Mac listening.
+        let invitation = try await far.inviteHost()
+        let address = HostAddress(name: "127.0.0.1", port: invitation.port)
+        let other = try #require(try await far.pairedHosts().first)
+        _ = try await another.pairHost(.address(address), code: invitation.code)
+        _ = try await far.removeHost(other.id)
+        await #expect {
+          try await near.on(host.id).sessions()
+        } throws: {
+          "\($0)".contains("pair the two again")
+        }
+      }
     }
   }
 

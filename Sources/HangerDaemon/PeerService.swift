@@ -23,6 +23,22 @@ struct PeerError: Error, Equatable, CustomStringConvertible {
         """)
   }
   static func unknownHost(_ id: String) -> Self { Self(description: "No paired Mac has the ID \(id).") }
+  static func offline(
+    _ host: PairedHost,
+    _ error: any Error
+  ) -> Self {
+    Self(
+      description: """
+        \(host.name) could not be reached. Check that it is awake and running hangerd. (\(error))
+        """)
+  }
+  static func noAnswer(_ host: PairedHost) -> Self {
+    Self(
+      description: """
+        \(host.name) closed the connection without answering. If it no longer lists this Mac in \
+        `hanger host list`, pair the two again.
+        """)
+  }
   static func isPublic(_ target: String) -> Self {
     Self(
       description: """
@@ -75,6 +91,8 @@ public actor PeerService {
     func isPaired(_ fingerprint: String) -> Bool { hosts.contains { $0.id == fingerprint } }
   }
 
+  typealias Responder = @Sendable (Request, FrameConnection) async throws -> Void
+
   private struct Listening {
     let listener: NWListener
     let port: UInt16
@@ -83,6 +101,8 @@ public actor PeerService {
 
   static let invitationLifetime: TimeInterval = 600
   private static let requestDeadline: Duration = .seconds(10)
+  private static let connectDeadline: Duration = .seconds(5)
+  private static let reachDeadline: Duration = .seconds(3)
   private static let maximumNameLength = 64
   private static let maximumConnectionCount = 32
   private static let maximumMessageLength = 4096
@@ -101,6 +121,7 @@ public actor PeerService {
   private var listenerUses = 0
   private var browserUses = 0
   private var nearby: NearbyHosts?
+  private var active: [String: [UUID: FrameConnection]] = [:]
 
   public init(
     paths: HangerPaths,
@@ -133,11 +154,15 @@ public actor PeerService {
     admission.withLock { $0.hosts = hosts }
   }
 
-  func run() async {
+  func run(
+    respond: @escaping Responder = { _, connection in
+      try await connection.send(Response.failure(message: "Unavailable."))
+    }
+  ) async {
     await withDiscardingTaskGroup { group in
       group.addTask { await self.keepListening() }
       for await connection in incoming.stream {
-        group.addTask { await self.serve(connection) }
+        group.addTask { await self.serve(connection, respond: respond) }
       }
       group.cancelAll()
     }
@@ -150,7 +175,8 @@ public actor PeerService {
     defer { finishUsingListener() }
     let port = try await listen()
     let invitation = Invitation(
-      hostID: try identity().fingerprint, code: PairingCode(), port: port, expiresAt: Date().addingTimeInterval(invitationLifetime))
+      hostID: try identity().fingerprint, code: PairingCode(), port: port,
+      expiresAt: Date().addingTimeInterval(invitationLifetime))
     admission.withLock { $0.invitation = invitation }
     return invitation
   }
@@ -212,7 +238,8 @@ public actor PeerService {
         let address =
           switch target {
           case .address(let address): address
-          case .nearby: HostAddress(name: PeerNetwork.name(of: remoteHost), port: remotePort.rawValue)
+          case .nearby:
+            HostAddress(name: PeerNetwork.name(of: remoteHost), port: remotePort.rawValue)
           }
         let host = PairedHost(id: fingerprint, name: Self.printable(name), address: address)
         try await store(host)
@@ -224,15 +251,7 @@ public actor PeerService {
   }
 
   func hosts() async -> [HostStatus] {
-    let hosts = admission.withLock(\.hosts)
-    return await withTaskGroup { group in
-      for (index, host) in hosts.enumerated() {
-        group.addTask { (index, HostStatus(host: host, isReachable: await self.isReachable(host))) }
-      }
-      var statuses: [(Int, HostStatus)] = []
-      for await status in group { statuses.append(status) }
-      return statuses.sorted { $0.0 < $1.0 }.map(\.1)
-    }
+    await onEachHost { HostStatus(host: $0, isReachable: await self.isReachable($0)) }
   }
 
   func nearbyHosts() async throws -> [NearbyHost] {
@@ -245,7 +264,10 @@ public actor PeerService {
     let found = try await browse()?.settled() ?? [:]
     let paired = Set(admission.withLock(\.hosts).map(\.id))
     return found.filter { $0.key != own }
-      .map { NearbyHost(id: $0, name: Self.printable($1.first?.name ?? ""), isPaired: paired.contains($0)) }
+      .map {
+        NearbyHost(
+          id: $0, name: Self.printable($1.first?.name ?? ""), isPaired: paired.contains($0))
+      }
       .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
   }
 
@@ -260,6 +282,7 @@ public actor PeerService {
       throw PeerError.unknownHost(id)
     }
     try save(admission.withLock(\.hosts).filter { $0.id != id })
+    for connection in (active[id] ?? [:]).values { connection.cancel() }
     stopListeningIfUnused()
     return host
   }
@@ -277,14 +300,109 @@ public actor PeerService {
     _ request: PeerRequest,
     to host: PairedHost
   ) async throws -> PeerResponse {
-    let endpoints = (nearby?[host.id] ?? []).map(\.endpoint) + [Self.endpoint(host.address)]
-    let identity = try identity()
-    return try await withDeadline(.seconds(3)) {
-      let connection = FrameConnection(
-        try await PeerNetwork.connect(to: endpoints, identity: identity) { $0 == host.id })
+    try await withDeadline(Self.reachDeadline) { [self] in
+      let connection = try await connect(to: host)
       defer { connection.cancel() }
       try await connection.send(request)
       return try await connection.receive(PeerResponse.self, limit: Self.maximumMessageLength)
+    }
+  }
+
+  private func connect(to host: PairedHost) async throws -> FrameConnection {
+    let endpoints = (nearby?[host.id] ?? []).map(\.endpoint) + [Self.endpoint(host.address)]
+    return FrameConnection(
+      try await PeerNetwork.connect(to: endpoints, identity: identity()) { $0 == host.id })
+  }
+
+  nonisolated var pairedHosts: [PairedHost] { admission.withLock(\.hosts) }
+
+  func relay(
+    _ request: Request,
+    from client: FrameConnection,
+    to id: String
+  ) async throws {
+    guard let host = admission.withLock({ $0.hosts.first { $0.id == id } }) else {
+      throw PeerError.unknownHost(id)
+    }
+    let peer: FrameConnection
+    do {
+      peer = try await withDeadline(Self.connectDeadline) { try await self.connect(to: host) }
+    } catch {
+      throw PeerError.offline(host, error)
+    }
+    defer { peer.cancel() }
+    guard isPaired(id) else { throw PeerError.unknownHost(id) }
+    try await whileActive(peer, with: id) {
+      try await Self.join(client, peer, sending: request, to: host)
+    }
+  }
+
+  private static func join(
+    _ client: FrameConnection,
+    _ peer: FrameConnection,
+    sending request: Request,
+    to host: PairedHost
+  ) async throws {
+    let first: Frame
+    do {
+      try await peer.send(PeerRequest.request(request))
+      guard let frame = try await peer.receive() else { throw TransportError.closed }
+      first = frame
+    } catch {
+      throw PeerError.noAnswer(host)
+    }
+    try await client.send(first)
+    try await withThrowingTaskGroup { group in
+      for (source, destination) in [(client, peer), (peer, client)] {
+        group.addTask {
+          while let frame = try await source.receive() { try await destination.send(frame) }
+        }
+      }
+      defer { group.cancelAll() }
+      try await group.next()
+    }
+  }
+
+  private func whileActive(
+    _ connection: FrameConnection,
+    with id: String,
+    _ operation: @Sendable () async throws -> Void
+  ) async throws {
+    let key = UUID()
+    active[id, default: [:]][key] = connection
+    defer {
+      active[id]?[key] = nil
+      if active[id]?.isEmpty == true { active[id] = nil }
+    }
+    try await operation()
+  }
+
+  func sessions() async -> [HostSessions] {
+    await onEachHost { host in
+      let response = try? await withDeadline(Self.reachDeadline) { [self] in
+        let connection = try await connect(to: host)
+        defer { connection.cancel() }
+        try await connection.send(PeerRequest.request(.listSessions))
+        return try await connection.receive(Response.self)
+      }
+      guard case .sessions(let sessions) = response else {
+        return HostSessions(host: host, sessions: nil)
+      }
+      return HostSessions(host: host, sessions: sessions)
+    }
+  }
+
+  private func onEachHost<Value: Sendable>(
+    _ operation: @escaping @Sendable (PairedHost) async -> Value
+  ) async -> [Value] {
+    let hosts = admission.withLock(\.hosts)
+    return await withTaskGroup { group in
+      for (index, host) in hosts.enumerated() {
+        group.addTask { (index, await operation(host)) }
+      }
+      var values: [(Int, Value)] = []
+      for await value in group { values.append(value) }
+      return values.sorted { $0.0 < $1.0 }.map(\.1)
     }
   }
 
@@ -298,31 +416,70 @@ public actor PeerService {
     }
   }
 
-  private func serve(_ connection: NWConnection) async {
-    defer { admission.withLock { $0.connectionCount -= 1 } }
+  private nonisolated func releaseConnection() {
+    admission.withLock { $0.connectionCount -= 1 }
+  }
+
+  private func serve(
+    _ connection: NWConnection,
+    respond: @escaping Responder
+  ) async {
     let frames = FrameConnection(connection)
     defer { frames.cancel() }
+    var isCounted = true
+    defer { if isCounted { releaseConnection() } }
+    guard let (fingerprint, request) = try? await firstRequest(on: connection) else { return }
+    if case .request(let request) = request, isPaired(fingerprint) {
+      releaseConnection()
+      isCounted = false
+      await serve(request, from: fingerprint, on: frames, respond: respond)
+      return
+    }
     try? await withDeadline(Self.requestDeadline) { [self] in
-      try await frames.start()
-      guard let fingerprint = PeerNetwork.peerFingerprint(of: connection) else { return }
       let response: PeerResponse
-      try await updateAddress(of: fingerprint, to: connection.endpoint)
-      switch try await frames.receive(PeerRequest.self, limit: Self.maximumMessageLength) {
-      case .pair(let request):
-        do {
+      do {
+        switch request {
+        case .pair(let request):
           response = try await accept(request, from: fingerprint, at: connection.endpoint)
-        } catch {
-          response = .failure(message: "\(error)")
+        case .status, .request:
+          guard isPaired(fingerprint) else { throw PeerError.notPaired }
+          response = .status(DaemonStatus(version: HangerVersion.current, processID: getpid()))
         }
-      case .status:
-        response =
-          admission.withLock { $0.isPaired(fingerprint) }
-          ? .status(DaemonStatus(version: HangerVersion.current, processID: getpid()))
-          : .failure(message: "\(PeerError.notPaired)")
+      } catch {
+        response = .failure(message: "\(error)")
       }
       try await frames.send(response)
       _ = try await frames.receive(limit: 0)
     }
+  }
+
+  private func firstRequest(on connection: NWConnection) async throws -> (String, PeerRequest) {
+    return try await withDeadline(Self.requestDeadline) { [self] in
+      let frames = FrameConnection(connection)
+      try await frames.start()
+      guard let fingerprint = PeerNetwork.peerFingerprint(of: connection) else {
+        throw PeerError.notPaired
+      }
+      try await updateAddress(of: fingerprint, to: connection.endpoint)
+      let limit = isPaired(fingerprint) ? Frame.maximumPayloadLength : Self.maximumMessageLength
+      return (fingerprint, try await frames.receive(PeerRequest.self, limit: limit))
+    }
+  }
+
+  private func serve(
+    _ request: Request,
+    from fingerprint: String,
+    on frames: FrameConnection,
+    respond: Responder
+  ) async {
+    try? await whileActive(frames, with: fingerprint) {
+      try await respond(request, frames)
+      try await withDeadline(Self.requestDeadline) { while try await frames.receive() != nil {} }
+    }
+  }
+
+  private nonisolated func isPaired(_ fingerprint: String) -> Bool {
+    admission.withLock { $0.isPaired(fingerprint) }
   }
 
   private func accept(

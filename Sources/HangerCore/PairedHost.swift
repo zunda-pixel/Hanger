@@ -29,6 +29,19 @@ public struct HostStatus: Codable, Sendable, Equatable {
   }
 }
 
+public struct HostSessions: Codable, Sendable, Equatable {
+  public var host: PairedHost?
+  public var sessions: [Session]?
+
+  public init(
+    host: PairedHost?,
+    sessions: [Session]?
+  ) {
+    self.host = host
+    self.sessions = sessions
+  }
+}
+
 public struct NearbyHost: Codable, Sendable, Identifiable, Equatable {
   public let id: String
   public var name: String

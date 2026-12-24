@@ -58,10 +58,11 @@ public struct DaemonStatus: Codable, Sendable, Equatable {
   }
 }
 
-public enum Request: Codable, Sendable, Equatable {
+public indirect enum Request: Codable, Sendable, Equatable {
   case status
   case createSession(SessionRequest)
   case listSessions
+  case listSessionsEverywhere
   case stopSession(id: UUID)
   case reportActivity(sessionID: UUID, ActivityReport)
   case attach(id: UUID, size: TerminalSize)
@@ -69,10 +70,12 @@ public enum Request: Codable, Sendable, Equatable {
   case takeSimulator(SimulatorRequest)
   case releaseSimulator(SimulatorRelease)
   case listHosts
+  case listPairedHosts
   case listNearbyHosts
   case inviteHost
   case pairHost(PairingTarget, code: PairingCode)
   case removeHost(id: String)
+  case relay(hostID: String, Request)
 }
 
 public enum AttachControl: Codable, Sendable, Equatable {
@@ -83,11 +86,13 @@ public enum Response: Codable, Sendable, Equatable {
   case status(DaemonStatus)
   case session(Session)
   case sessions([Session])
+  case hostSessions([HostSessions])
   case exited(code: Int32)
   case simulators(SimulatorOverview)
   case simulator(SimulatorDevice)
   case released(simulatorIDs: [String])
   case hosts([HostStatus])
+  case pairedHosts([PairedHost])
   case nearbyHosts([NearbyHost])
   case host(PairedHost)
   case invitation(Invitation)
