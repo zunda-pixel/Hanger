@@ -382,10 +382,11 @@ import Testing
   }
 
   private func withPairedDaemons(
+    farSimulators: FakeSimulators = FakeSimulators([]),
     _ body: (DaemonClient, DaemonClient, PairedHost) async throws -> Void
   ) async throws {
     try await withDaemon { near, _ in
-      try await withDaemon { far, _ in
+      try await withDaemon(simulators: farSimulators) { far, _ in
         let invitation = try await far.inviteHost()
         let address = HostAddress(name: "127.0.0.1", port: invitation.port)
         let host = try await near.pairHost(.address(address), code: invitation.code)
@@ -422,6 +423,22 @@ import Testing
       #expect(last == .exited(code: 7))
       second.detach()
       third.detach()
+    }
+  }
+
+  @Test func showsTheSimulatorsOfAnotherMac() async throws {
+    let simulators = FakeSimulators([(id: "A", type: "Phone")])
+    try await withPairedDaemons(farSimulators: simulators) { near, far, host in
+      let holder = SimulatorHolder.process(getpid())
+      _ = try await far.takeSimulator(SimulatorRequest(device: nil, holder: holder))
+      let overview = try await near.on(host.id).simulators()
+      #expect(overview.simulators.map(\.device.id) == ["A"])
+      #expect(overview.simulators.map(\.availability) == [.lent(to: holder)])
+      #expect(try await near.simulators().simulators.isEmpty)
+      // Looking is allowed. Borrowing stays with the Mac's own sessions.
+      await #expect(throws: DaemonClientError.self) {
+        try await near.on(host.id).releaseSimulator(.device("A"))
+      }
     }
   }
 

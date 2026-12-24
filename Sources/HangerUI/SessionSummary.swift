@@ -4,6 +4,7 @@ import HangerCore
 struct SessionSummary: Equatable, Identifiable {
   let id: UUID
   let hostID: String?
+  let agent: AgentKind
   let title: String
   let status: String
   let state: SessionState
@@ -15,6 +16,7 @@ struct SessionSummary: Equatable, Identifiable {
   ) {
     id = session.id
     hostID = host?.id
+    agent = session.agent
     title = URL(filePath: session.workingDirectory).lastPathComponent
     directory = session.workingDirectory
     state = session.state

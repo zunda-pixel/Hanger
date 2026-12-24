@@ -128,7 +128,7 @@ public final class DaemonServer: Sendable {
   ) async throws {
     switch request {
     case .createSession, .listSessions, .stopSession, .attach, .listCommits, .createWorkspace,
-      .listWorkspaces, .removeWorkspace, .measureResources:
+      .listWorkspaces, .removeWorkspace, .measureResources, .listSimulators:
       try await handle(request, on: connection)
     default:
       try await connection.send(
