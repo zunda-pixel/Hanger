@@ -28,7 +28,7 @@ struct HostCommand: AsyncParsableCommand {
       print(ResourceTable.render(hosts))
       let sessions = ResourceTable.renderSessions(hosts)
       if !sessions.isEmpty { print("\n\(sessions)") }
-      ResourceTable.warnAboutUnknown(hosts)
+      ResourceTable.warnAboutMissing(hosts)
     }
   }
 
@@ -110,6 +110,20 @@ struct HostCommand: AsyncParsableCommand {
 }
 
 enum HostTable {
+  static let automatic = "auto"
+
+  static func leastBusy() async throws -> DaemonClient {
+    let client = DaemonClient()
+    let hosts = try await client.resourcesEverywhere()
+    ResourceTable.warnAboutMissing(hosts)
+    guard let best = Placement.best(among: hosts) else {
+      throw ValidationError("No Mac reported its load.")
+    }
+    let name = best.host?.name ?? "this Mac"
+    FileHandle.standardError.write(Data("Running on \(name).\n".utf8))
+    return best.host.map { client.on($0.id) } ?? client
+  }
+
   static func client(on host: String?) async throws -> DaemonClient {
     let client = DaemonClient()
     guard let host else { return client }

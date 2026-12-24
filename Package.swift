@@ -74,7 +74,13 @@ let package = Package(
     .testTarget(name: "HangerCoreTests", dependencies: ["HangerCore"]),
     .testTarget(name: "HangerClientTests", dependencies: ["HangerCore", "HangerClient"]),
     .testTarget(name: "HangerShimTests", dependencies: ["HangerCore", "hanger-shim"]),
-    .testTarget(name: "HangerCLITests", dependencies: ["HangerCore", "hanger"]),
+    .testTarget(
+      name: "HangerCLITests",
+      dependencies: [
+        "HangerCore", "hanger",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ]
+    ),
     .testTarget(
       name: "HangerDaemonTests",
       dependencies: [
