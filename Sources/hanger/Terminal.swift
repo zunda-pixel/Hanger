@@ -8,7 +8,8 @@ import HangerCore
 enum Terminal {
   static var size: TerminalSize? {
     var window = winsize()
-    guard unsafe ioctl(STDOUT_FILENO, TIOCGWINSZ, &window) == 0, window.ws_col > 0, window.ws_row > 0
+    guard unsafe ioctl(STDOUT_FILENO, TIOCGWINSZ, &window) == 0, window.ws_col > 0,
+      window.ws_row > 0
     else { return nil }
     return TerminalSize(columns: window.ws_col, rows: window.ws_row)
   }
@@ -79,12 +80,12 @@ enum Terminal {
           switch event {
           case .input(let data):
             if let rest = DetachKey.inputBeforeDetach(in: data) {
-              if !rest.isEmpty { try await attached.send(rest) }
+              if !rest.isEmpty { try? await attached.send(rest) }
               return .detached
             }
-            try await attached.send(data)
+            try? await attached.send(data)
           case .resized:
-            if let size { try await attached.resize(size) }
+            if let size { try? await attached.resize(size) }
           case .terminated(let signal):
             return .terminated(signal: signal)
           }
@@ -141,7 +142,8 @@ enum Terminal {
     unsafe data.withUnsafeBytes { buffer in
       var offset = 0
       while offset < buffer.count {
-        let count = unsafe Darwin.write(STDOUT_FILENO, buffer.baseAddress! + offset, buffer.count - offset)
+        let count = unsafe Darwin.write(
+          STDOUT_FILENO, buffer.baseAddress! + offset, buffer.count - offset)
         if count > 0 {
           offset += count
         } else if errno == EAGAIN {

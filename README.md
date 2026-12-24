@@ -4,7 +4,7 @@ Run Claude Code and Codex across several Macs, and let them share the iOS simula
 
 > [!NOTE]
 > Hanger is at an early stage. It can run agent sessions on paired Macs, with a copy of your code, and share
-> simulators within each Mac. The app only shows how busy your Macs are so far. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
+> simulators within each Mac. The app shows how busy your Macs are and opens their sessions. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
 
 ## Why
 
@@ -130,8 +130,12 @@ hanger workspace remove 5f6e --on "Mac Studio"
 
 ## The app
 
-Open `App/Hanger.xcodeproj` in Xcode and run it. It lists this Mac and the paired ones, with their load. `hangerd` has
-to be running. The app only asks for the load while its window is visible.
+Open `App/Hanger.xcodeproj` in Xcode and run it. The first time, Xcode asks whether to trust SwiftTerm's build
+plug-in, which generates its version information. `hangerd` has to be running already.
+
+- The sidebar lists this Mac and the paired ones with their load, and the sessions on each.
+- Select a session to use its terminal. Choosing something else detaches, and the session keeps running.
+- Session > Stop Session… ends the agent.
 
 ## Sharing simulators
 

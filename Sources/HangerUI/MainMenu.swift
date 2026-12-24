@@ -23,6 +23,10 @@ enum MainMenu {
         $0.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
       })
     main.addItem(
+      submenu("Session") {
+        $0.addItem(item("Stop Session…", #selector(MainWindowController.stopSession(_:)), "."))
+      })
+    main.addItem(
       submenu("View") {
         let sidebar = item(
           "Toggle Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s")
