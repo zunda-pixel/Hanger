@@ -100,7 +100,7 @@ let package = Package(
     .testTarget(
       name: "HangerDaemonTests",
       dependencies: [
-        "HangerCore", "HangerClient", "HangerDaemon", "HangerGit", "HangerMCP",
+        "HangerCore", "HangerClient", "HangerDaemon", "HangerGit", "HangerLauncher", "HangerMCP",
         .product(name: "MCP", package: "swift-sdk"),
         .product(name: "Subprocess", package: "swift-subprocess"),
       ]

@@ -1,4 +1,5 @@
 import ArgumentParser
+import Darwin
 import Foundation
 import HangerCore
 import Testing
@@ -11,6 +12,24 @@ import Testing
       try HangerCommand.parseAsRoot(["run", "--", "swift", "build", "-c", "release", "--help"])
         as? RunCommand)
     #expect(run.command == ["swift", "build", "-c", "release", "--help"])
+  }
+
+  @Test func runsOnAnotherMac() throws {
+    let run = try #require(
+      try HangerCommand.parseAsRoot(["run", "--on", "Studio", "--", "swift", "test", "--on", "x"])
+        as? RunCommand)
+    #expect(run.on == "Studio")
+    #expect(run.command == ["swift", "test", "--on", "x"])
+  }
+
+  @Test func anInterruptionEndsEvenACommandThatCannotStop() async {
+    // Such as one that writes to a pipe nobody reads.
+    await #expect(processExitsWith: .exitCode(130)) {
+      let interruption = Interruption {}
+      kill(getpid(), SIGINT)
+      sleep(20)
+      withExtendedLifetime(interruption) {}
+    }
   }
 
   @Test func needsACommand() {

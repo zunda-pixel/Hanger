@@ -1,6 +1,8 @@
 import Foundation
 import HangerClient
 import HangerCore
+import HangerGit
+import HangerLauncher
 import HangerMCP
 import MCP
 import Synchronization
@@ -38,7 +40,8 @@ import Testing
       peers: PeerService(
         paths: paths, name: root.lastPathComponent, port: 0, invitationLifetime: 60,
         usesBonjour: false),
-      jobs: jobs)
+      jobs: jobs,
+      runner: CommandRunner(environment: environment, stopGracePeriod: gracePeriod))
     let (ready, continuation) = AsyncStream.makeStream(of: Void.self)
     let task = Task {
       defer { continuation.finish() }
@@ -380,6 +383,224 @@ import Testing
         _ = await waiting.result
         while try await !client.jobs().waiting.isEmpty {}
         #expect(try await client.jobs().running == [builds[0]])
+      }
+    }
+  }
+
+  private final class Output: Sendable {
+    private let events = Mutex<[RunEvent]>([])
+    var all: [RunEvent] { events.withLock { $0 } }
+    var standardOutput: String { text { if case .standardOutput(let data) = $0 { data } else { nil } } }
+    var standardError: String { text { if case .standardError(let data) = $0 { data } else { nil } } }
+
+    func add(_ event: RunEvent) { events.withLock { $0.append(event) } }
+
+    private func text(_ data: (RunEvent) -> Data?) -> String {
+      String(decoding: all.compactMap(data).reduce(Data(), +), as: UTF8.self)
+    }
+  }
+
+  private func withSource(
+    _ body: (URL, [String: String]) async throws -> Void
+  ) async throws {
+    let root = URL(filePath: "/private/tmp/hanger-src-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appending(path: "App", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(
+      at: source.appending(path: "Sub"), withIntermediateDirectories: true)
+    let environment = ["HOME": root.path(percentEncoded: false), "PATH": "/usr/bin:/bin"]
+    let git = Git(directory: source, environment: environment)
+    try await git("init", "--quiet", "--initial-branch=main")
+    try await git("config", "user.name", "Test")
+    try await git("config", "user.email", "test@example.com")
+    try Data("build/\n".utf8).write(to: source.appending(path: ".gitignore"))
+    try Data("one".utf8).write(to: source.appending(path: "Sub/a.txt"))
+    try await git("add", "--all")
+    try await git("commit", "--quiet", "-m", "First")
+    try await body(source, environment)
+  }
+
+  @Test func runsACommandInACopy() async throws {
+    try await withDaemon { client, paths in
+      try await withSource { source, environment in
+        try Data("uncommitted".utf8).write(to: source.appending(path: "Sub/a.txt"))
+        let output = Output()
+        let code = try await client.run(
+          [
+            "/bin/sh", "-c",
+            #"cat a.txt; echo " $0 [$CLAUDECODE] [$HANGER_JOB] $$ $(cat | wc -c)"; echo oops >&2; exit 7"#,
+            source.appending(path: "Sub/a.txt").path(percentEncoded: false),
+          ],
+          inCopyOf: source.appending(path: "Sub"), environment: environment, onEvent: output.add)
+        #expect(code == 7)
+        let words = output.standardOutput.split(whereSeparator: \.isWhitespace)
+        try #require(words.count == 6, "\(output.standardOutput)")
+        #expect(words[0] == "uncommitted")
+        // A path into the repository leads into the copy.
+        #expect(words[1] == "./../Sub/a.txt")
+        #expect(words[2] == "[]")
+        // Builds it starts belong to the same job, and it cannot wait for input.
+        #expect(words[3] == "[\(words[4])]")
+        #expect(words[5] == "0")
+        #expect(output.standardError == "oops\n")
+        #expect(try await client.jobs() == JobOverview(running: [], waiting: []))
+        #expect(try await client.workspaces().map(\.isInUse) == [false])
+        #expect(
+          try FileManager.default.contentsOfDirectory(
+            atPath: paths.uploads.path(percentEncoded: false)
+          ).isEmpty)
+      }
+    }
+  }
+
+  @Test func reportsHowACommandEnded() async throws {
+    try await withDaemon { client, _ in
+      try await withSource { source, environment in
+        var codes: [Int32] = []
+        for command in [["true"], ["/bin/sh", "-c", "kill -TERM $$"], ["no-such-command"]] {
+          codes.append(
+            try await client.run(command, inCopyOf: source, environment: environment) { _ in })
+        }
+        #expect(codes == [0, 143, 127])
+      }
+    }
+  }
+
+  @Test func bringsTheResultBundleBack() async throws {
+    try await withDaemon { client, _ in
+      try await withSource { source, environment in
+        let script = """
+          #!/bin/sh
+          echo "$@"
+          while [ $# -gt 0 ]; do
+            [ "$1" = -resultBundlePath ] && bundle=$2
+            shift
+          done
+          [ -e "$bundle" ] && exit 9
+          mkdir "$bundle" && echo result > "$bundle/Info.plist"
+          exit 65
+          """
+        let tool = source.appending(path: "xcodebuild")
+        try Data(script.utf8).write(to: tool)
+        try FileManager.default.setAttributes(
+          [.posixPermissions: 0o755], ofItemAtPath: tool.path(percentEncoded: false))
+        for name in ["First", "Second"] {
+          let output = Output()
+          // It comes back even though the tests failed.
+          let code = try await client.run(
+            [
+              "./xcodebuild", "-scheme", "App", "test", "-resultBundlePath",
+              "build/\(name).xcresult",
+            ],
+            inCopyOf: source, environment: environment, onEvent: output.add)
+          #expect(code == 65)
+          let bundle = source.appending(path: "build/\(name).xcresult")
+          #expect(
+            try String(contentsOf: bundle.appending(path: "Info.plist"), encoding: .utf8)
+              == "result\n")
+          #expect(output.standardOutput.hasPrefix("-derivedDataPath /"))
+          #expect(
+            try FileManager.default.contentsOfDirectory(
+              atPath: source.appending(path: "build").path(percentEncoded: false)
+            ).allSatisfy { $0.hasSuffix(".xcresult") })
+        }
+        let output = Output()
+        await #expect(throws: RunError.self) {
+          try await client.run(
+            ["./xcodebuild", "test", "-resultBundlePath", "build/First.xcresult"],
+            inCopyOf: source, environment: environment, onEvent: output.add)
+        }
+        #expect(output.all.isEmpty)
+      }
+    }
+  }
+
+  @Test(arguments: [
+    "sleep 100 & echo $$ $!; wait",
+    "trap '' TERM; sleep 100 & echo $$ $!; wait",
+    // Only what it started ignores the signal, so it outlives the command itself.
+    "(trap '' TERM; exec sleep 100) & sleep 0.1; echo $$ $!; wait",
+  ])
+  func stopsTheCommandWhenNobodyWaitsForIt(script: String) async throws {
+    try await withDaemon(gracePeriod: .milliseconds(100)) { client, _ in
+      try await withSource { source, environment in
+        let output = Output()
+        let run = Task {
+          try await client.run(
+            ["/bin/sh", "-c", script], inCopyOf: source,
+            environment: environment, onEvent: output.add)
+        }
+        while !output.standardOutput.hasSuffix("\n") { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await client.workspaces().map(\.isInUse) == [true])
+        let id = try #require(try await client.workspaces().first?.workspace.id)
+        await #expect(throws: DaemonClientError.self) {
+          try await client.removeWorkspace(id, force: true)
+        }
+        run.cancel()
+        _ = await run.result
+        for text in output.standardOutput.split(whereSeparator: \.isWhitespace) {
+          let process = try #require(pid_t(text))
+          while kill(process, 0) == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        while try await client.workspaces().contains(where: \.isInUse) {}
+        #expect(try await client.jobs().running.isEmpty)
+      }
+    }
+  }
+
+  @Test func saysThatTheConnectionWasLost() async throws {
+    let output = Output()
+    let run = Mutex<Task<Int32, any Error>?>(nil)
+    try await withSource { source, environment in
+      try await withDaemon { client, _ in
+        run.withLock {
+          $0 = Task {
+            try await client.run(
+              ["/bin/sh", "-c", "echo ready; exec sleep 100"], inCopyOf: source,
+              environment: environment, onEvent: output.add)
+          }
+        }
+        while output.standardOutput.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+      }
+      let task = try #require(run.withLock { $0 })
+      await #expect(throws: DaemonClientError.lostCommand) { try await task.value }
+    }
+  }
+
+  @Test func commandsWaitForBuilds() async throws {
+    struct Failure: Error {}
+    let jobs = JobQueue(pollInterval: .milliseconds(20)) { throw Failure() }
+    try await withDaemon(jobs: jobs) { client, _ in
+      try await withSource { source, environment in
+        try await withBuilds(1) { builds in
+          try await client.startJob(builds[0])
+          let output = Output()
+          let run = Task {
+            try await client.run(
+              ["echo", "ran"], inCopyOf: source, environment: environment, onEvent: output.add)
+          }
+          while !output.all.contains(.waiting) { try await Task.sleep(for: .milliseconds(5)) }
+          #expect(output.standardOutput.isEmpty)
+          #expect(try await client.jobs().waiting.map(\.tool) == ["echo"])
+          kill(builds[0].processID, SIGKILL)
+          #expect(try await run.value == 0)
+          #expect(output.standardOutput == "ran\n")
+        }
+      }
+    }
+  }
+
+  @Test func runsACommandOnAnotherMac() async throws {
+    try await withPairedDaemons { near, far, host in
+      try await withSource { source, environment in
+        let output = Output()
+        let code = try await near.on(host.id).run(
+          ["/bin/sh", "-c", "head -c 3000000 /dev/zero; exit 3"], inCopyOf: source,
+          environment: environment, onEvent: output.add)
+        #expect(code == 3)
+        #expect(output.standardOutput.utf8.count == 3_000_000)
+        #expect(try await far.workspaces().count == 1)
+        #expect(try await near.workspaces().isEmpty)
       }
     }
   }

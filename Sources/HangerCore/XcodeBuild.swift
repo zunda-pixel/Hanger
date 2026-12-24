@@ -36,15 +36,29 @@ public struct XcodeBuild: Sendable, Equatable {
     }
   }
 
+  public static func valueIndex(
+    of option: String,
+    in command: [String]
+  ) -> Int? {
+    guard let start = argumentsStart(in: command),
+      let index = command[start...].lastIndex(of: option), index + 1 < command.count
+    else { return nil }
+    return index + 1
+  }
+
   private static func arguments(in command: [String]) -> [String]? {
+    argumentsStart(in: command).map { Array(command[$0...]) }
+  }
+
+  public static func argumentsStart(in command: [String]) -> Int? {
     guard let executable = command.first else { return nil }
-    let arguments = Array(command.dropFirst())
     switch URL(filePath: executable).lastPathComponent {
-    case "xcodebuild": return arguments
+    case "xcodebuild": return 1
     case "xcrun":
-      guard let (index, tool) = XcrunArguments.launchedTool(in: arguments), tool == "xcodebuild"
+      guard let (index, tool) = XcrunArguments.launchedTool(in: Array(command.dropFirst())),
+        tool == "xcodebuild"
       else { return nil }
-      return Array(arguments[(index + 1)...])
+      return index + 2
     default: return nil
     }
   }
