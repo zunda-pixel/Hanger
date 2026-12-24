@@ -101,6 +101,16 @@ import Testing
     await #expect(throws: DaemonClientError.notRunning) { try await client.status() }
   }
 
+  @Test func reportsAMissingBundle() async throws {
+    try await withDaemon { client, paths in
+      let request = WorkspaceRequest(
+        repository: Repository(name: "a", rootCommit: String(repeating: "a", count: 40)))
+      await #expect(throws: CocoaError.self) {
+        try await client.createWorkspace(request, from: paths.root.appending(path: "missing"))
+      }
+    }
+  }
+
   @Test func givesTheAgentARealTerminal() async throws {
     try await withDaemon { client, _ in
       let session = try await client.createSession(

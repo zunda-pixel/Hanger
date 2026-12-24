@@ -102,14 +102,14 @@ public struct DaemonClient: Sendable {
     _ request: WorkspaceRequest,
     from bundle: URL
   ) async throws -> Workspace {
+    let file = try FileHandle(forReadingFrom: bundle)
+    defer { try? file.close() }
     let connection = try await connect()
     defer { connection.cancel() }
     try await send(.createWorkspace(request), on: connection)
     let response = try await withThrowingTaskGroup(of: Response?.self) { group in
       group.addTask { try await Task { try await connection.receive(Response.self) }.value }
       group.addTask {
-        let file = try FileHandle(forReadingFrom: bundle)
-        defer { try? file.close() }
         do {
           try await withTaskCancellationHandler {
             while let data = try file.read(upToCount: Self.uploadChunkLength), !data.isEmpty {
