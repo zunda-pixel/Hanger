@@ -18,17 +18,21 @@ struct SessionSummary: Equatable, Identifiable {
     title = URL(filePath: session.workingDirectory).lastPathComponent
     directory = session.workingDirectory
     state = session.state
-    let agent =
-      switch session.agent {
-      case .claude: "Claude Code"
-      case .codex: "Codex"
-      }
     let activity =
       switch session.state {
       case .running: "Working"
       case .waitingForInput: "Waiting for you"
       case .exited(let code): code == 0 ? "Finished" : "Exited (\(code))"
       }
-    status = "\(agent) · \(activity)"
+    status = "\(session.agent.title) · \(activity)"
+  }
+}
+
+extension AgentKind {
+  var title: String {
+    switch self {
+    case .claude: "Claude Code"
+    case .codex: "Codex"
+    }
   }
 }

@@ -37,6 +37,7 @@ let package = Package(
   targets: [
     .target(name: "HangerCore"),
     .target(name: "HangerClient", dependencies: ["HangerCore"]),
+    .target(name: "HangerLauncher", dependencies: ["HangerCore", "HangerClient", "HangerGit"]),
     .target(
       name: "HangerGit",
       dependencies: ["HangerCore", .product(name: "Subprocess", package: "swift-subprocess")]
@@ -61,14 +62,14 @@ let package = Package(
     .target(
       name: "HangerUI",
       dependencies: [
-        "HangerCore", "HangerClient",
+        "HangerCore", "HangerClient", "HangerLauncher",
         .product(name: "SwiftTerm", package: "SwiftTerm"),
       ]
     ),
     .executableTarget(
       name: "hanger",
       dependencies: [
-        "HangerCore", "HangerClient", "HangerGit", "HangerMCP",
+        "HangerCore", "HangerClient", "HangerLauncher", "HangerMCP",
         .product(name: "ArgumentParser", package: "swift-argument-parser"),
       ]
     ),
@@ -85,7 +86,7 @@ let package = Package(
     .testTarget(
       name: "HangerUITests",
       dependencies: [
-        "HangerCore", "HangerClient", "HangerDaemon", "HangerUI",
+        "HangerCore", "HangerClient", "HangerDaemon", "HangerGit", "HangerLauncher", "HangerUI",
         .product(name: "SwiftTerm", package: "SwiftTerm"),
       ]),
     .testTarget(name: "HangerShimTests", dependencies: ["HangerCore", "hanger-shim"]),

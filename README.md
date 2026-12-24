@@ -29,6 +29,7 @@ network or Tailscale.
 | `HangerCore` | Shared models and paths |
 | `HangerDaemon`, `hangerd` | The daemon |
 | `HangerGit` | Packs up a repository to send to another Mac |
+| `HangerLauncher` | Starts sessions in a copy of a repository, for the CLI and the app |
 | `HangerClient` | Client library for the CLI, the MCP server and the app |
 | `hanger` | Command-line tool |
 | `HangerMCP` | MCP server for agents |
@@ -135,6 +136,8 @@ plug-in, which generates its version information. `hangerd` has to be running al
 
 - The sidebar lists this Mac and the paired ones with their load, and the sessions on each.
 - Select a session to use its terminal. Choosing something else detaches, and the session keeps running.
+- Session > New Session… starts Claude Code or Codex in a folder, on the Mac you choose or on the one with the
+  most room. Other Macs work in a copy of the repository unless you turn that off.
 - Session > Stop Session… ends the agent.
 
 ## Sharing simulators
