@@ -18,8 +18,17 @@ struct SessionCommand: AsyncParsableCommand {
     @Option(help: "The agent to run.")
     var agent: AgentKind
 
-    @Option(help: "The paired Mac to run on, by name or ID. The directory must exist there.")
+    @Option(help: "The paired Mac to run on, by name or ID. It gets its own copy of the repository.")
     var on: String?
+
+    @Option(help: "The new branch for that copy.")
+    var branch: String?
+
+    @Flag(help: "Work in the directory with the same path on the other Mac, instead of a copy.")
+    var noCopy = false
+
+    @Option(help: "Work in a copy that already exists. See `hanger workspace list`.")
+    var workspace: String?
 
     @Option(help: "The directory to work in.", completion: .directory)
     var repo = "."
@@ -39,27 +48,51 @@ struct SessionCommand: AsyncParsableCommand {
     @Argument(parsing: .postTerminator, help: "Arguments for the agent, after --.")
     var arguments: [String] = []
 
+    private var sendsCopy: Bool { on != nil && !noCopy && workspace == nil }
+
     func validate() throws {
       if continueLatest && resume != nil {
         throw ValidationError("Use either --continue or --resume.")
+      }
+      if noCopy && on == nil { throw ValidationError("--no-copy needs --on.") }
+      if noCopy && workspace != nil {
+        throw ValidationError("Use either --no-copy or --workspace.")
+      }
+      if branch != nil && !sendsCopy { throw ValidationError("--branch needs a new copy.") }
+      if sendsCopy && (continueLatest || resume != nil) {
+        throw ValidationError(
+          "A new copy has no conversations yet. Add --workspace or --no-copy.")
       }
       if !detach { try Terminal.requireInteractive() }
     }
 
     func run() async throws {
-      let hosts = on == nil ? [] : try await DaemonClient().pairedHosts()
-      let client = DaemonClient(hostID: try on.map { try HostTable.find($0, in: hosts).id })
+      let client = try await HostTable.client(on: on)
       let directory = URL(filePath: repo, directoryHint: .isDirectory).standardizedFileURL
       var path = directory.path(percentEncoded: false)
       if path.count > 1, path.hasSuffix("/") { path.removeLast() }
-      let session = try await client.createSession(
-        SessionRequest(
-          agent: agent,
-          workingDirectory: path,
-          resume: continueLatest ? .latest : resume.map(Resume.conversation),
-          arguments: arguments,
-          executable: executable,
-          size: Terminal.size ?? .standard))
+      var copy: Workspace?
+      if let workspace {
+        path = try WorkspaceTable.find(workspace, in: try await client.workspaces()).directory
+      } else if sendsCopy {
+        let sent = try await WorkspaceTable.send(directory, branch: branch, to: client)
+        copy = sent
+        path = sent.directory
+      }
+      let session: Session
+      do {
+        session = try await client.createSession(
+          SessionRequest(
+            agent: agent,
+            workingDirectory: path,
+            resume: continueLatest ? .latest : resume.map(Resume.conversation),
+            arguments: arguments,
+            executable: executable,
+            size: Terminal.size ?? .standard))
+      } catch {
+        if let copy { _ = try? await client.removeWorkspace(copy.id) }
+        throw error
+      }
       if detach {
         print(session.id.uuidString)
       } else {

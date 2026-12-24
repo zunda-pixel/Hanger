@@ -415,6 +415,24 @@ import Testing
     }
   }
 
+  @Test func reportsAFailedUploadWithoutWaitingForAllOfIt() async throws {
+    try await withPairedDaemons { near, far, host in
+      let bundle = near.paths.root.appending(path: "large")
+      try Data(count: 50_000_000).write(to: bundle)
+      let invalid = WorkspaceRequest(repository: Repository(name: "a", rootCommit: "../../a"))
+      for client in [far, near.on(host.id)] {
+        await #expect(throws: DaemonClientError.self) {
+          try await client.createWorkspace(invalid, from: bundle)
+        }
+      }
+      // It is turned away before any of it is stored.
+      #expect(
+        !FileManager.default.fileExists(
+          atPath: far.paths.uploads.path(percentEncoded: false)))
+      #expect(try await near.on(host.id).workspaces().isEmpty)
+    }
+  }
+
   @Test func reportsErrorsFromAnotherMac() async throws {
     try await withPairedDaemons { near, _, host in
       let remote = near.on(host.id)

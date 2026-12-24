@@ -3,8 +3,8 @@
 Run Claude Code and Codex across several Macs, and let them share the iOS simulators you already have.
 
 > [!NOTE]
-> Hanger is at an early stage. It can run agent sessions on paired Macs and share simulators within each
-> Mac. Choosing a Mac and sending your code to it come next. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
+> Hanger is at an early stage. It can run agent sessions on paired Macs, with a copy of your code, and share
+> simulators within each Mac. Choosing the least busy Mac comes next. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
 
 ## Why
 
@@ -28,6 +28,7 @@ network or Tailscale.
 |---|---|
 | `HangerCore` | Shared models and paths |
 | `HangerDaemon`, `hangerd` | The daemon |
+| `HangerGit` | Packs up a repository to send to another Mac |
 | `HangerClient` | Client library for the CLI, the MCP server and the app |
 | `hanger` | Command-line tool |
 | `HangerMCP` | MCP server for agents |
@@ -96,8 +97,30 @@ hanger session list                         # sessions on every paired Mac
 hanger session attach 1a2b                  # wherever it runs
 ```
 
-- The directory must already exist on the other Mac, at the same path.
 - A session keeps running on its Mac when the connection drops. Attach again to continue.
+
+### Your code on the other Mac
+
+`--on` gives the session its own copy of the repository, on a new branch, with your uncommitted changes.
+Your own files, index and branches do not change. The first copy sends the whole history, and later ones only what is
+new.
+
+```sh
+hanger workspace list --on "Mac Studio"
+hanger workspace remove 5f6e --on "Mac Studio"
+```
+
+- The agent's work stays on the other Mac until it is pushed. `origin` is the same as in your repository, and
+  pushing needs that Mac's own access to it.
+- Files that Git ignores, such as `.env`, are not sent, nor are changes you hid with `skip-worktree`. Git LFS
+  files arrive as pointers. Submodules and other repositories inside yours arrive empty.
+- Copies are in `~/Hanger/workspaces` and stay until you remove them. `remove` refuses while a session runs
+  there, or when there are changes, commits or stashes that are on no remote branch. After a squash merge, use
+  `--force`. Ignored files are deleted.
+- The history the copies share stays in `hangerd`'s `repositories` directory, so that the next copy is quick to
+  send.
+- Pass `--workspace 5f6e` to work in a copy again, for example with `--continue`. Pass `--no-copy` to use a
+  directory that already exists there at the same path.
 
 ## Sharing simulators
 

@@ -343,23 +343,31 @@ public actor PeerService {
     sending request: Request,
     to host: PairedHost
   ) async throws {
-    let first: Frame
     do {
       try await peer.send(PeerRequest.request(request))
-      guard let frame = try await peer.receive() else { throw TransportError.closed }
-      first = frame
     } catch {
       throw PeerError.noAnswer(host)
     }
-    try await client.send(first)
-    try await withThrowingTaskGroup { group in
-      for (source, destination) in [(client, peer), (peer, client)] {
-        group.addTask {
-          while let frame = try await source.receive() { try await destination.send(frame) }
+    try await withThrowingTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        while let frame = try await client.receive() {
+          do { try await peer.send(frame) } catch { return false }
+        }
+        return true
+      }
+      group.addTask {
+        guard var frame = try? await peer.receive() else {
+          try await client.send(Response.failure(message: "\(PeerError.noAnswer(host))"))
+          return true
+        }
+        while true {
+          try await client.send(frame)
+          guard let next = try await peer.receive() else { return true }
+          frame = next
         }
       }
       defer { group.cancelAll() }
-      try await group.next()
+      while let isFinished = try await group.next(), !isFinished {}
     }
   }
 
