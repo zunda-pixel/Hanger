@@ -132,7 +132,7 @@ public final class DaemonServer: Sendable {
       try await handle(request, on: connection)
     default:
       try await connection.send(
-        Response.failure(message: "This request is not available from another Mac."))
+        Response.failure(message: Response.unavailableToPeers))
     }
   }
 

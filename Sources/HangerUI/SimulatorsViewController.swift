@@ -1,4 +1,5 @@
 import AppKit
+import HangerClient
 import HangerCore
 
 final class SimulatorsViewController: NSViewController {
@@ -32,6 +33,9 @@ final class SimulatorsViewController: NSViewController {
   private var overview: SimulatorOverview?
   private var problem: String?
   private var isShown = false
+  var isWindowVisible = false {
+    didSet { if isWindowVisible != oldValue { poll() } }
+  }
   private var polling: Task<Void, Never>?
   private(set) var rows: [SimulatorRow] = []
 
@@ -130,6 +134,8 @@ final class SimulatorsViewController: NSViewController {
     case .success(let new):
       overview = new
       problem = nil
+    case .failure(DaemonClientError.rejected(Response.unavailableToPeers)):
+      problem = "Update Hanger on that Mac to see its simulators."
     case .failure(let error):
       problem = "\(error)"
     }
@@ -139,17 +145,13 @@ final class SimulatorsViewController: NSViewController {
   private func poll() {
     polling?.cancel()
     polling = nil
-    guard isShown, hostID != nil else { return }
+    guard isShown, isWindowVisible, hostID != nil else { return }
     polling = Task { [weak self, interval] in
       while !Task.isCancelled {
-        await self?.refreshIfVisible()
+        await self?.refresh()
         try? await Task.sleep(for: interval)
       }
     }
-  }
-
-  private func refreshIfVisible() async {
-    if unsafe view.window?.occlusionState.contains(.visible) == true { await refresh() }
   }
 
   private func update() {

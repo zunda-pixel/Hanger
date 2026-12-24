@@ -1,4 +1,5 @@
 import AppKit
+import HangerClient
 import HangerCore
 import Synchronization
 import Testing
@@ -92,17 +93,59 @@ import Testing
     #expect(controller.rows.isEmpty)
   }
 
-  @Test func doesNotLookWhileHidden() async throws {
+  @Test func looksAgainOnlyWhileVisible() async throws {
     let count = Mutex(0)
+    func read() -> Int { count.withLock { $0 } }
     let controller = SimulatorsViewController(interval: .milliseconds(10)) { _ in
       count.withLock { $0 += 1 }
       return SimulatorOverview(simulators: [], waiting: [])
     }
+    // Nobody can see it yet, so it must not start `simctl` over and over.
     controller.show(hostID: "local", sessions: [])
-    // Nobody can see this one, so it must not start `simctl` over and over.
     controller.viewWillAppear()
     try await Task.sleep(for: .milliseconds(100))
-    #expect(count.withLock { $0 } == 0)
-    controller.viewDidDisappear()
+    #expect(read() == 0)
+
+    controller.isWindowVisible = true
+    let deadline = ContinuousClock.now + .seconds(5)
+    while read() < 3, .now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(read() >= 3)
+
+    controller.isWindowVisible = false
+    try await Task.sleep(for: .milliseconds(50))
+    let last = read()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(read() == last)
+  }
+
+  @Test func looksAtOnceWhenItBecomesVisible() async throws {
+    let count = Mutex(0)
+    let controller = SimulatorsViewController(interval: .seconds(3600)) { _ in
+      count.withLock { $0 += 1 }
+      return SimulatorOverview(simulators: [], waiting: [])
+    }
+    controller.show(hostID: "local", sessions: [])
+    controller.viewWillAppear()
+    for number in 1...2 {
+      controller.isWindowVisible = true
+      let deadline = ContinuousClock.now + .seconds(5)
+      while count.withLock({ $0 }) < number, .now < deadline {
+        try await Task.sleep(for: .milliseconds(1))
+      }
+      #expect(count.withLock { $0 } == number)
+      controller.isWindowVisible = false
+    }
+  }
+
+  @Test func saysWhenTheOtherMacIsTooOld() async {
+    let controller = SimulatorsViewController { _ in
+      // What versions without this list answer.
+      throw DaemonClientError.rejected("This request is not available from another Mac.")
+    }
+    controller.loadViewIfNeeded()
+    controller.show(hostID: "studio", sessions: [])
+    await controller.refresh()
+    #expect(
+      controller.view.visibleTexts.contains("Update Hanger on that Mac to see its simulators."))
   }
 }
