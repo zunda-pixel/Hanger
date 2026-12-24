@@ -10,6 +10,16 @@ struct WorkspaceError: Error, CustomStringConvertible {
   static func inUse(_ workspace: Workspace) -> Self {
     Self(description: "A session is running in workspace \(workspace.id). Stop it first.")
   }
+  static func building(_ workspace: Workspace) -> Self {
+    Self(description: "A build is running in workspace \(workspace.id). Try again once it is done.")
+  }
+  static func onlyForBuilds(_ workspace: Workspace) -> Self {
+    Self(
+      description: """
+        Workspace \(workspace.id) is for builds, and the next one overwrites it. Start the session \
+        without --workspace to give it its own copy.
+        """)
+  }
   static func unsaved(
     _ workspace: Workspace,
     _ work: String
@@ -51,6 +61,7 @@ public actor WorkspaceManager {
   private let git: Git
   private var records: [Record] = []
   private var removing: Set<String> = []
+  private var borrowed: Set<String> = []
   private var last: Task<Void, Never>?
 
   public init(
@@ -113,6 +124,68 @@ public actor WorkspaceManager {
     try await exclusively { try await self.checkOut(request, from: bundle) }
   }
 
+  func borrow(
+    _ request: WorkspaceRequest,
+    from bundle: URL
+  ) async throws -> Workspace {
+    try await exclusively { try await self.checkOutForBuild(request, from: bundle) }
+  }
+
+  func giveBack(_ workspace: Workspace) {
+    borrowed.remove(workspace.id)
+  }
+
+  private func checkOutForBuild(
+    _ request: WorkspaceRequest,
+    from bundle: URL
+  ) async throws -> Workspace {
+    try validate(request)
+    let idle = records.filter { record in
+      let workspace = record.workspace
+      return workspace.purpose == .builds
+        && workspace.repository.rootCommit == request.repository.rootCommit
+        && workspace.repository.originURL == request.repository.originURL
+        && !borrowed.contains(workspace.id) && !removing.contains(workspace.id)
+        && FileManager.default.fileExists(atPath: workspace.path)
+    }
+    for record in idle {
+      borrowed.insert(record.workspace.id)
+      if let workspace = try? await update(record, to: request, from: bundle) { return workspace }
+      borrowed.remove(record.workspace.id)
+    }
+    let workspace = try await checkOut(request, from: bundle, purpose: .builds)
+    borrowed.insert(workspace.id)
+    return workspace
+  }
+
+  private func update(
+    _ record: Record,
+    to request: WorkspaceRequest,
+    from bundle: URL
+  ) async throws -> Workspace {
+    let old = record.workspace
+    let workspace = Workspace(
+      id: old.id, repository: request.repository, branch: old.branch, path: old.path,
+      subdirectory: Self.subdirectory(of: request), createdAt: old.createdAt, purpose: .builds)
+    let mirror = try mirror(of: request.repository)
+    do {
+      let git = git.at(URL(filePath: workspace.path, directoryHint: .isDirectory))
+      try await git("reset", "--quiet", "--mixed", record.snapshot)
+      let (snapshot, head) = try await fetch(bundle, for: workspace, into: mirror)
+      try await git("reset", "--quiet", "--hard", snapshot)
+      try await git("clean", "--quiet", "-ffd")
+      let record = try await finish(workspace, git: git, snapshot: snapshot, head: head)
+      try save(records.map { $0.workspace.id == workspace.id ? record : $0 })
+    } catch {
+      await discard(workspace, in: mirror)
+      if !FileManager.default.fileExists(atPath: workspace.path) {
+        try save(records.filter { $0.workspace.id != workspace.id })
+      }
+      throw error
+    }
+    return workspace
+  }
+
   nonisolated func validate(_ request: WorkspaceRequest) throws {
     _ = try mirror(of: request.repository)
     guard !request.subdirectory.split(separator: "/").contains("..") else {
@@ -122,7 +195,8 @@ public actor WorkspaceManager {
 
   private func checkOut(
     _ request: WorkspaceRequest,
-    from bundle: URL
+    from bundle: URL,
+    purpose: Workspace.Purpose? = nil
   ) async throws -> Workspace {
     try validate(request)
     let repository = request.repository
@@ -136,16 +210,9 @@ public actor WorkspaceManager {
     let workspace = Workspace(
       id: id, repository: repository, branch: request.branch ?? "hanger/\(id)",
       path: path.path(percentEncoded: false),
-      subdirectory: request.subdirectory.split(separator: "/").joined(separator: "/"))
-    let reference = Self.reference(for: workspace)
+      subdirectory: Self.subdirectory(of: request), purpose: purpose)
     do {
-      try await mirror.git(
-        "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-        bundle.path(percentEncoded: false), "\(Self.snapshotReference):\(reference)")
-      let snapshot = try await mirror.git("rev-parse", "--verify", reference)
-      let head = try await mirror.git("rev-parse", "--verify", "\(snapshot)^")
-      try await mirror.git("update-ref", "refs/hanger/base", head)
-
+      let (snapshot, head) = try await fetch(bundle, for: workspace, into: mirror)
       try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
       let git = git.at(path)
       try await git(
@@ -158,12 +225,8 @@ public actor WorkspaceManager {
         try await git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
       }
       try await git("reset", "--quiet", "--hard", snapshot)
-      try await git("reset", "--quiet", "--mixed", head)
-      try FileManager.default.createDirectory(
-        at: URL(filePath: workspace.directory), withIntermediateDirectories: true)
-      try createScratch()
-      let tree = try await git.workingTree(scratch: paths.uploads)
-      try save(records + [Record(workspace: workspace, snapshot: snapshot, tree: tree)])
+      try save(
+        records + [try await finish(workspace, git: git, snapshot: snapshot, head: head)])
     } catch {
       await discard(workspace, in: mirror)
       throw error
@@ -171,16 +234,54 @@ public actor WorkspaceManager {
     return workspace
   }
 
+  private func fetch(
+    _ bundle: URL,
+    for workspace: Workspace,
+    into mirror: Mirror
+  ) async throws -> (snapshot: String, head: String) {
+    let reference = Self.reference(for: workspace)
+    try await mirror.git(
+      "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+      bundle.path(percentEncoded: false), "+\(Self.snapshotReference):\(reference)")
+    let snapshot = try await mirror.git("rev-parse", "--verify", reference)
+    let head = try await mirror.git("rev-parse", "--verify", "\(snapshot)^")
+    try await mirror.git("update-ref", "refs/hanger/base", head)
+    return (snapshot, head)
+  }
+
+  private func finish(
+    _ workspace: Workspace,
+    git: Git,
+    snapshot: String,
+    head: String
+  ) async throws -> Record {
+    try await git("reset", "--quiet", "--mixed", head)
+    try FileManager.default.createDirectory(
+      at: URL(filePath: workspace.directory), withIntermediateDirectories: true)
+    try createScratch()
+    let tree = try await git.workingTree(scratch: paths.uploads)
+    return Record(workspace: workspace, snapshot: snapshot, tree: tree)
+  }
+
+  private static func subdirectory(of request: WorkspaceRequest) -> String {
+    request.subdirectory.split(separator: "/").joined(separator: "/")
+  }
+
   func statuses(isInUse: (Workspace) -> Bool) async -> [WorkspaceStatus] {
     let workspaces = records.map(\.workspace)
+    let directories = workspaces.map {
+      (id: $0.id, paths: [$0.path, paths.buildOutput(of: $0).directoryPath])
+    }
     let sizes = await withTaskGroup { group in
-      for workspace in workspaces {
-        group.addTask { (workspace.id, await Self.byteCount(of: workspace.path)) }
+      for directory in directories {
+        group.addTask { (directory.id, await Self.byteCount(of: directory.paths)) }
       }
       return await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
     }
     return workspaces.map {
-      WorkspaceStatus(workspace: $0, isInUse: isInUse($0), byteCount: sizes[$0.id] ?? 0)
+      WorkspaceStatus(
+        workspace: $0, isInUse: borrowed.contains($0.id) || isInUse($0),
+        byteCount: sizes[$0.id] ?? 0)
     }
   }
 
@@ -195,10 +296,11 @@ public actor WorkspaceManager {
     removing.insert(id)
     defer { removing.remove(id) }
     guard await !isInUse(workspace) else { throw WorkspaceError.inUse(workspace) }
-    if !force, let work = try await unsavedWork(in: record) {
+    if !force, workspace.purpose != .builds, let work = try await unsavedWork(in: record) {
       throw WorkspaceError.unsaved(workspace, work)
     }
     guard await !isInUse(workspace) else { throw WorkspaceError.inUse(workspace) }
+    guard !borrowed.contains(id) else { throw WorkspaceError.building(workspace) }
     await discard(workspace, in: try mirror(of: workspace.repository))
     guard !FileManager.default.fileExists(atPath: workspace.path) else {
       throw WorkspaceError(description: "\(workspace.path) could not be deleted.")
@@ -208,9 +310,9 @@ public actor WorkspaceManager {
   }
 
   func requireAvailable(_ directory: String) throws {
-    for record in records
-    where removing.contains(record.workspace.id) && record.workspace.contains(directory) {
-      throw WorkspaceError.beingRemoved(record.workspace)
+    for workspace in records.map(\.workspace) where workspace.contains(directory) {
+      if workspace.purpose == .builds { throw WorkspaceError.onlyForBuilds(workspace) }
+      if removing.contains(workspace.id) { throw WorkspaceError.beingRemoved(workspace) }
     }
   }
 
@@ -276,8 +378,9 @@ public actor WorkspaceManager {
     _ workspace: Workspace,
     in mirror: Mirror
   ) async {
-    if FileManager.default.fileExists(atPath: workspace.path) {
-      try? FileManager.default.removeItem(atPath: workspace.path)
+    for path in [workspace.path, paths.buildOutput(of: workspace).directoryPath]
+    where FileManager.default.fileExists(atPath: path) {
+      try? FileManager.default.removeItem(atPath: path)
     }
     _ = try? await mirror.git("update-ref", "-d", Self.reference(for: workspace))
     let parent = URL(filePath: workspace.path).deletingLastPathComponent()
@@ -349,7 +452,11 @@ public actor WorkspaceManager {
   }
 
   @concurrent
-  private static func byteCount(of path: String) async -> Int64 {
+  private static func byteCount(of paths: [String]) async -> Int64 {
+    paths.reduce(0) { $0 + byteCount(of: $1) }
+  }
+
+  private static func byteCount(of path: String) -> Int64 {
     let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey]
     let files = FileManager.default.enumerator(
       at: URL(filePath: path, directoryHint: .isDirectory), includingPropertiesForKeys: keys)
@@ -358,6 +465,12 @@ public actor WorkspaceManager {
       count += Int64((try? file.resourceValues(forKeys: Set(keys)))?.totalFileAllocatedSize ?? 0)
     }
     return count
+  }
+}
+
+extension HangerPaths {
+  func buildOutput(of workspace: Workspace) -> URL {
+    URL(filePath: "\(workspace.path)-output", directoryHint: .isDirectory)
   }
 }
 

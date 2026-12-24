@@ -69,15 +69,23 @@ extension DaemonClient {
     try await RepositorySnapshot.withSnapshot(
       of: directory, git: Git(directory: directory, environment: environment)
     ) { snapshot in
-      if !snapshot.missingPaths.isEmpty { onEvent(.leavingOut(paths: snapshot.missingPaths)) }
-      let commits = try await commits(of: snapshot.repository)
-      let bundle = try await snapshot.bundle(excluding: commits)
-      let size = Int64(try bundle.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-      onEvent(.sending(repository: snapshot.repository.name, byteCount: size))
+      let bundle = try await bundle(of: snapshot, onEvent: onEvent)
       return try await createWorkspace(
         WorkspaceRequest(
           repository: snapshot.repository, branch: branch, subdirectory: snapshot.subdirectory),
         from: bundle)
     }
+  }
+
+  func bundle(
+    of snapshot: RepositorySnapshot,
+    onEvent: @Sendable (CopyEvent) throws -> Void
+  ) async throws -> URL {
+    if !snapshot.missingPaths.isEmpty { try onEvent(.leavingOut(paths: snapshot.missingPaths)) }
+    let commits = try await commits(of: snapshot.repository)
+    let bundle = try await snapshot.bundle(excluding: commits)
+    let size = Int64(try bundle.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+    try onEvent(.sending(repository: snapshot.repository.name, byteCount: size))
+    return bundle
   }
 }

@@ -4,6 +4,7 @@ public import HangerCore
 public struct RepositorySnapshot: Sendable {
   static let reference = "refs/hanger/snapshot"
 
+  public let root: URL
   public let repository: Repository
   public let subdirectory: String
   public let missingPaths: [String]
@@ -52,6 +53,7 @@ public struct RepositorySnapshot: Sendable {
       throw GitError(
         description: "\(path) is a partial clone. Clone it again without --filter first.")
     }
+    root = top.directory
     subdirectory = try await git("rev-parse", "--show-prefix")
 
     let roots = try await top("rev-list", "--max-parents=0", "HEAD").split(separator: "\n")

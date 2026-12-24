@@ -15,6 +15,7 @@ public final class DaemonServer: Sendable {
   private let workspaces: WorkspaceManager
   private let monitor = ResourceMonitor()
   private let jobs: JobQueue
+  private let runner: CommandRunner
 
   public init(
     paths: HangerPaths,
@@ -22,11 +23,13 @@ public final class DaemonServer: Sendable {
     simulators: SimulatorPool = SimulatorPool(),
     peers: PeerService? = nil,
     workspaces: WorkspaceManager? = nil,
-    jobs: JobQueue? = nil
+    jobs: JobQueue? = nil,
+    runner: CommandRunner = CommandRunner()
   ) {
     let jobMonitor = ResourceMonitor()
     self.jobs =
       jobs ?? JobQueue { try await jobMonitor.snapshot(sessions: [:], volume: paths.root) }
+    self.runner = runner
     self.paths = paths
     self.manager = manager
     self.simulators = simulators
@@ -133,7 +136,7 @@ public final class DaemonServer: Sendable {
   ) async throws {
     switch request {
     case .createSession, .listSessions, .stopSession, .attach, .listCommits, .createWorkspace,
-      .listWorkspaces, .removeWorkspace, .measureResources, .listSimulators:
+      .listWorkspaces, .removeWorkspace, .measureResources, .listSimulators, .run:
       try await handle(request, on: connection)
     default:
       try await connection.send(
@@ -197,6 +200,22 @@ public final class DaemonServer: Sendable {
       let bundle = try await workspaces.receiveUpload(from: connection)
       defer { try? FileManager.default.removeItem(at: bundle) }
       try await connection.send(Response.workspace(workspaces.create(request, from: bundle)))
+    case .run(let request):
+      try workspaces.validate(request.workspace)
+      let bundle = try await workspaces.receiveUpload(from: connection)
+      defer { try? FileManager.default.removeItem(at: bundle) }
+      let workspace = try await workspaces.borrow(request.workspace, from: bundle)
+      let result: Result<Void, any Error>
+      do {
+        try await whileConnected(connection) { [self] in
+          try await run(request.command, in: workspace, on: connection)
+        }
+        result = .success(())
+      } catch {
+        result = .failure(error)
+      }
+      await workspaces.giveBack(workspace)
+      try result.get()
     case .listWorkspaces:
       let directories = await activeDirectories()
       let statuses = await workspaces.statuses { directories.contains(where: $0.contains) }
@@ -242,6 +261,37 @@ public final class DaemonServer: Sendable {
       throw SessionError.notFound(id)
     }
     return try await simulators.take(request)
+  }
+
+  private func run(
+    _ command: [String],
+    in workspace: Workspace,
+    on connection: FrameConnection
+  ) async throws {
+    let output = paths.buildOutput(of: workspace)
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+    let command = PreparedCommand(command, in: workspace.directory, output: output)
+    if let bundle = command.resultBundle,
+      FileManager.default.fileExists(atPath: bundle.path(percentEncoded: false))
+    {
+      try FileManager.default.removeItem(at: bundle)
+    }
+    let send: @Sendable (RunData) async throws -> Void = {
+      try await connection.send(.bytes($0.payload))
+    }
+    let code = try await runner.run(
+      command, in: workspace.directory,
+      waitForRoom: { [jobs] job in
+        let notice = Task {
+          try await Task.sleep(for: .seconds(1))
+          try await connection.send(Response.jobWaiting)
+        }
+        defer { notice.cancel() }
+        try await jobs.start(job)
+        try await connection.send(Response.jobStarted)
+      }, onData: send)
+    try await runner.sendResultBundle(of: command, scratch: paths.uploads, onData: send)
+    try await connection.send(Response.exited(code: code))
   }
 
   private func answer(

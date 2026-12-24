@@ -132,6 +132,116 @@ import Testing
     }
   }
 
+  private func borrow(_ fixture: Fixture) async throws -> Workspace {
+    try await RepositorySnapshot.withSnapshot(of: fixture.source, git: fixture.git) { snapshot in
+      try await fixture.manager.borrow(
+        WorkspaceRequest(repository: snapshot.repository),
+        from: try await snapshot.bundle(
+          excluding: try await fixture.manager.tips(of: snapshot.repository)))
+    }
+  }
+
+  @Test func buildsReuseACopy() async throws {
+    try await withFixture { fixture in
+      try fixture.write("edited", to: "b.txt")
+      try fixture.write("new", to: "same.txt")
+      try fixture.write("new", to: "gone.txt")
+      let first = try await borrow(fixture)
+      try fixture.write("product", to: "ignored/product", in: URL(filePath: first.path))
+      try fixture.write("left over", to: "left over.txt", in: URL(filePath: first.path))
+      try fixture.write("overwritten", to: "Sources/a.txt", in: URL(filePath: first.path))
+      func modified(_ path: String) throws -> Date? {
+        try FileManager.default.attributesOfItem(atPath: "\(first.path)/\(path)")[
+          .modificationDate] as? Date
+      }
+      let unchanged = try ["b.txt", "same.txt", ".gitignore"].map(modified)
+      await fixture.manager.giveBack(first)
+
+      try FileManager.default.removeItem(at: fixture.source.appending(path: "gone.txt"))
+      try fixture.write("newer", to: "newer.txt")
+      try await fixture.git("add", "b.txt")
+      try await fixture.git("commit", "--quiet", "-m", "Second")
+      let second = try await borrow(fixture)
+      #expect(second.id == first.id)
+      #expect(fixture.read("Sources/a.txt", in: second) == "one")
+      #expect(fixture.read("b.txt", in: second) == "edited")
+      #expect(fixture.read("newer.txt", in: second) == "newer")
+      #expect(fixture.read("gone.txt", in: second) == nil)
+      #expect(fixture.read("left over.txt", in: second) == nil)
+      // What makes the next build fast: its products, and files that do not look changed.
+      #expect(fixture.read("ignored/product", in: second) == "product")
+      #expect(try ["b.txt", "same.txt", ".gitignore"].map(modified) == unchanged)
+      #expect(
+        try await fixture.git(in: second)("rev-parse", "HEAD") == fixture.git("rev-parse", "HEAD"))
+
+      // One that runs keeps its copy to itself.
+      let third = try await borrow(fixture)
+      #expect(third.id != second.id)
+      await #expect(throws: WorkspaceError.self) { try await fixture.remove(second, force: true) }
+      await fixture.manager.giveBack(second)
+      await fixture.manager.giveBack(third)
+      try fixture.write("not kept", to: "work.txt", in: URL(filePath: second.path))
+      try await fixture.remove(second)
+      #expect(!FileManager.default.fileExists(atPath: second.path))
+    }
+  }
+
+  @Test func buildsGoOnWithoutACopyThatCannotBeReused() async throws {
+    try await withFixture { fixture in
+      let broken = try await borrow(fixture)
+      let locked = URL(filePath: broken.path).appending(path: "locked")
+      try fixture.write("x", to: "locked/file", in: URL(filePath: broken.path))
+      func setPermissions(_ permissions: Int) throws {
+        try FileManager.default.setAttributes(
+          [.posixPermissions: permissions], ofItemAtPath: locked.path(percentEncoded: false))
+      }
+      try setPermissions(0o500)
+      await fixture.manager.giveBack(broken)
+
+      let other = try await borrow(fixture)
+      #expect(other.id != broken.id)
+      #expect(fixture.read("b.txt", in: other) == "two")
+      // It still takes up space, so it stays listed until it can be removed.
+      #expect(
+        Set(await fixture.manager.statuses { _ in false }.map(\.workspace.id))
+          == [broken.id, other.id])
+      try setPermissions(0o700)
+      try await fixture.remove(broken)
+      #expect(!FileManager.default.fileExists(atPath: broken.path))
+    }
+  }
+
+  @Test func givesOnlySchemesTheirOwnDerivedData() {
+    func arguments(_ command: String...) -> [String] {
+      PreparedCommand(command, in: "/copy", output: URL(filePath: "/out")).arguments
+    }
+    #expect(
+      arguments("xcrun", "xcodebuild", "-scheme", "App", "test")
+        == ["xcrun", "xcodebuild", "-derivedDataPath", "/out/DerivedData", "-scheme", "App", "test"])
+    // xcodebuild refuses the option without a scheme, and the others do not need it.
+    for command in [
+      ["xcodebuild", "-target", "App", "build"], ["xcodebuild", "-resolvePackageDependencies"],
+      ["xcodebuild", "-scheme", "App", "-derivedDataPath", "mine"],
+      ["xcodebuild", "-scheme", "App", "-showBuildSettings"], ["swift", "build"],
+    ] {
+      #expect(
+        PreparedCommand(command, in: "/copy", output: URL(filePath: "/out")).arguments == command)
+    }
+  }
+
+  @Test func sessionsAndBuildsDoNotShareCopies() async throws {
+    try await withFixture { fixture in
+      let (session, _) = try await fixture.send()
+      let build = try await borrow(fixture)
+      await fixture.manager.giveBack(build)
+      #expect(build.id != session.id)
+      try await fixture.manager.requireAvailable(session.path)
+      await #expect(throws: WorkspaceError.self) {
+        try await fixture.manager.requireAvailable(build.path)
+      }
+    }
+  }
+
   @Test func sendsSHA256Repositories() async throws {
     try await withFixture(format: "sha256") { fixture in
       try fixture.write("changed", to: "b.txt")

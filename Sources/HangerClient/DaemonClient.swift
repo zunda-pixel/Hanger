@@ -5,12 +5,18 @@ import Network
 public enum DaemonClientError: Error, Equatable, CustomStringConvertible {
   case notRunning
   case rejected(String)
+  case lostCommand
 
   public var description: String {
     switch self {
     case .notRunning:
       "hangerd is not running. Start it with `hanger daemon install`, or run `hangerd` in a terminal."
     case .rejected(let message): message
+    case .lostCommand:
+      """
+      The connection was lost, so how the command ended is unknown. Check that the Mac is awake and \
+      running hangerd, then run it again.
+      """
     }
   }
 }
@@ -28,6 +34,8 @@ public struct DaemonClient: Sendable {
     self.paths = paths
     self.hostID = hostID
   }
+
+  public var isLocal: Bool { hostID == nil }
 
   public func on(_ hostID: String?) -> DaemonClient {
     DaemonClient(paths: paths, hostID: hostID)
@@ -115,13 +123,48 @@ public struct DaemonClient: Sendable {
     _ request: WorkspaceRequest,
     from bundle: URL
   ) async throws -> Workspace {
+    let response = try await send(.createWorkspace(request), uploading: bundle) { connection in
+      try await Task { try await connection.receive(Response.self) }.value
+    }
+    return try workspace(from: response)
+  }
+
+  public func run(
+    _ request: RunRequest,
+    from bundle: URL,
+    onEvent: @escaping @Sendable (RunUpdate) throws -> Void
+  ) async throws -> Int32 {
+    try await send(.run(request), uploading: bundle) { connection in
+      var hasStarted = false
+      while let frame = try await connection.receive() {
+        switch frame {
+        case .bytes(let payload): try onEvent(.data(RunData(payload: payload)))
+        case .message(let data):
+          switch try JSONDecoder().decode(Response.self, from: data) {
+          case .jobWaiting: try onEvent(.waiting)
+          case .jobStarted: hasStarted = true
+          case .exited(let code): return code
+          case .failure(let message): throw DaemonClientError.rejected(message)
+          default: throw TransportError.unexpectedFrame
+          }
+        }
+      }
+      throw hasStarted ? DaemonClientError.lostCommand : TransportError.closed
+    }
+  }
+
+  private func send<Value: Sendable>(
+    _ request: Request,
+    uploading bundle: URL,
+    receive: @escaping @Sendable (FrameConnection) async throws -> Value
+  ) async throws -> Value {
     let file = try FileHandle(forReadingFrom: bundle)
     defer { try? file.close() }
     let connection = try await connect()
     defer { connection.cancel() }
-    try await send(.createWorkspace(request), on: connection)
-    let response = try await withThrowingTaskGroup(of: Response?.self) { group in
-      group.addTask { try await Task { try await connection.receive(Response.self) }.value }
+    try await send(request, on: connection)
+    return try await withThrowingTaskGroup(of: Value?.self) { group in
+      group.addTask { try await receive(connection) }
       group.addTask {
         do {
           try await withTaskCancellationHandler {
@@ -146,7 +189,6 @@ public struct DaemonClient: Sendable {
       }
       throw TransportError.closed
     }
-    return try workspace(from: response)
   }
 
   public func workspaces() async throws -> [WorkspaceStatus] {
@@ -276,6 +318,11 @@ public struct DaemonClient: Sendable {
     if case .failure(let message) = response { throw DaemonClientError.rejected(message) }
     return response
   }
+}
+
+public enum RunUpdate: Sendable, Equatable {
+  case waiting
+  case data(RunData)
 }
 
 public struct AttachedSession: Sendable {

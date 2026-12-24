@@ -183,6 +183,22 @@ hanger job list                           # builds that run or wait
 - `hanger run` becomes the command: output, signals and the exit code are its own.
 - This is a guard rail too. Xcode, and commands started without Hanger, are not counted.
 
+With `--on`, only the build runs on another Mac, while you and your agent stay here:
+
+```sh
+hanger run --on "Mac Studio" -- xcodebuild -scheme App -resultBundlePath App.xcresult test
+hanger run --on auto -- swift test         # the Mac with the most room
+```
+
+- The repository is sent as for a session, uncommitted changes included and ignored files left out. An argument that is a
+  path into the repository is translated, but not one inside another argument, as in `SYMROOT=/path`. Nothing the command writes comes back, except its output and the bundle you name with
+  `-resultBundlePath`.
+- The other Mac keeps the copy for the next build of the same repository, so that one only builds what changed.
+  `hanger workspace list` shows these copies, and `hanger workspace remove` frees the space.
+- The command waits for its turn there. It is stopped when you press Ctrl-C or the connection is lost.
+- It gets a login shell's environment there, not yours, and no terminal or input. Simulators that `xcodebuild`
+  picks there by itself are not reserved.
+
 ## Development
 
 Requires macOS 27 or later and Xcode 27 or later.

@@ -33,12 +33,17 @@ public struct WorkspaceRequest: Codable, Sendable, Equatable {
 }
 
 public struct Workspace: Codable, Sendable, Equatable, Identifiable {
+  public enum Purpose: String, Codable, Sendable {
+    case builds
+  }
+
   public let id: String
   public let repository: Repository
   public let branch: String
   public let path: String
   public let subdirectory: String
   public let createdAt: Date
+  public let purpose: Purpose?
 
   public init(
     id: String,
@@ -46,7 +51,8 @@ public struct Workspace: Codable, Sendable, Equatable, Identifiable {
     branch: String,
     path: String,
     subdirectory: String = "",
-    createdAt: Date = Date()
+    createdAt: Date = Date(),
+    purpose: Purpose? = nil
   ) {
     self.id = id
     self.repository = repository
@@ -54,6 +60,7 @@ public struct Workspace: Codable, Sendable, Equatable, Identifiable {
     self.path = path
     self.subdirectory = subdirectory
     self.createdAt = createdAt
+    self.purpose = purpose
   }
 
   public var directory: String { subdirectory.isEmpty ? path : "\(path)/\(subdirectory)" }

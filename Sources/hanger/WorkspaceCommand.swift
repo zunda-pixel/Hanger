@@ -52,7 +52,8 @@ enum WorkspaceTable {
       [["ID", "REPOSITORY", "BRANCH", "STATE", "SIZE", "PATH"]]
         + workspaces.map {
           [
-            $0.workspace.id, $0.workspace.repository.name, $0.workspace.branch,
+            $0.workspace.id, $0.workspace.repository.name,
+            $0.workspace.purpose == .builds ? "(for builds)" : $0.workspace.branch,
             $0.isInUse ? "in use" : "idle", $0.byteCount.formatted(.byteCount(style: .file)),
             $0.workspace.path,
           ]
