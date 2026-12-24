@@ -32,6 +32,7 @@ public actor SessionManager {
   private let stopGracePeriod: Duration
   private var entries: [UUID: Entry] = [:]
   private var isShuttingDown = false
+  private var onSessionEnd: @Sendable (UUID) async -> Void = { _ in }
 
   public init(
     environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -43,6 +44,14 @@ public actor SessionManager {
 
   public var sessions: [Session] {
     entries.values.map(\.session).sorted { $0.createdAt < $1.createdAt }
+  }
+
+  func setSessionEndHandler(_ handler: @escaping @Sendable (UUID) async -> Void) {
+    onSessionEnd = handler
+  }
+
+  func isAlive(_ id: UUID) -> Bool {
+    entries[id]?.session.state.isAlive ?? false
   }
 
   func create(_ request: SessionRequest) throws -> Session {
@@ -143,6 +152,7 @@ public actor SessionManager {
         entries[id]?.exitWaiters.forEach { $0.resume() }
         entries[id]?.exitWaiters = []
         forgetOldSessions()
+        await onSessionEnd(id)
       }
     }
   }

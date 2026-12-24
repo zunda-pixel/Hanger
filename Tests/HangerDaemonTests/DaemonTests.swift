@@ -10,6 +10,7 @@ import Testing
 @Suite(.timeLimit(.minutes(1))) struct DaemonTests {
   private func withDaemon(
     gracePeriod: Duration = .seconds(5),
+    simulators: FakeSimulators = FakeSimulators([]),
     _ body: (DaemonClient, HangerPaths) async throws -> Void
   ) async throws {
     // The usual temporary directory is too long for a socket path.
@@ -29,7 +30,8 @@ import Testing
     let paths = HangerPaths(root: root)
     let server = DaemonServer(
       paths: paths,
-      manager: SessionManager(environment: environment, stopGracePeriod: gracePeriod))
+      manager: SessionManager(environment: environment, stopGracePeriod: gracePeriod),
+      simulators: SimulatorPool(control: simulators, pollInterval: .milliseconds(20)))
     let (ready, continuation) = AsyncStream.makeStream(of: Void.self)
     let task = Task {
       defer { continuation.finish() }
@@ -257,6 +259,45 @@ import Testing
       linked.workingDirectory = "/tmp"
       let session = try await client.createSession(linked)
       #expect(session.workingDirectory == "/tmp")
+    }
+  }
+
+  @Test func aSessionReturnsItsSimulatorWhenItEnds() async throws {
+    let simulators = FakeSimulators([(id: "A", type: "Phone")])
+    try await withDaemon(simulators: simulators) { client, _ in
+      let first = try await client.createSession(request("read line"))
+      let second = try await client.createSession(request("read line"))
+      let device = try await client.takeSimulator(
+        SimulatorRequest(device: "Phone", holder: .session(first.id)))
+      let waiting = Task {
+        try await client.takeSimulator(
+          SimulatorRequest(device: "Phone", holder: .session(second.id)))
+      }
+      while try await client.simulators().waiting.isEmpty {}
+      _ = try await client.stopSession(first.id)
+      #expect(try await waiting.value == device)
+      _ = try await client.stopSession(second.id)
+      await #expect(throws: DaemonClientError.self) {
+        try await client.takeSimulator(SimulatorRequest(device: nil, holder: .session(second.id)))
+      }
+    }
+    #expect(await simulators.log == ["boot A", "shutdown A"])
+  }
+
+  @Test func aClientThatLeavesGivesUpItsPlaceInTheQueue() async throws {
+    try await withDaemon(simulators: FakeSimulators([(id: "A", type: "Phone")])) { client, _ in
+      let holder = SimulatorHolder.process(getpid())
+      _ = try await client.takeSimulator(SimulatorRequest(device: nil, holder: holder))
+      let session = try await client.createSession(request("read line"))
+      let waiting = Task {
+        try await client.takeSimulator(
+          SimulatorRequest(device: nil, holder: .session(session.id)))
+      }
+      while try await client.simulators().waiting.isEmpty {}
+      waiting.cancel()
+      _ = await waiting.result
+      while try await !client.simulators().waiting.isEmpty {}
+      #expect(try await client.releaseSimulator(.heldBy(holder)) == ["A"])
     }
   }
 

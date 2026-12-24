@@ -25,12 +25,19 @@ let package = Package(
     .executable(name: "hanger-shim", targets: ["hanger-shim"]),
   ],
   dependencies: [
-    .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2")
+    .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2"),
+    .package(url: "https://github.com/swiftlang/swift-subprocess", from: "1.0.0"),
   ],
   targets: [
     .target(name: "HangerCore"),
     .target(name: "HangerClient", dependencies: ["HangerCore"]),
-    .target(name: "HangerDaemon", dependencies: ["HangerCore"]),
+    .target(
+      name: "HangerDaemon",
+      dependencies: [
+        "HangerCore",
+        .product(name: "Subprocess", package: "swift-subprocess"),
+      ]
+    ),
     .target(name: "HangerMCP", dependencies: ["HangerCore", "HangerClient"]),
     .executableTarget(
       name: "hanger",

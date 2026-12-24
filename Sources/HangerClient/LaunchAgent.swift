@@ -9,6 +9,8 @@ public struct LaunchAgentError: Error, CustomStringConvertible {
 public struct LaunchAgent: Sendable {
   public static let label = "com.github.zunda-pixel.hangerd"
 
+  private static let exitTimeout = 30
+
   public let executable: URL
   public let paths: HangerPaths
   public let directory: URL
@@ -36,6 +38,7 @@ public struct LaunchAgent: Sendable {
         "RunAtLoad": true,
         "KeepAlive": ["SuccessfulExit": false],
         "ProcessType": "Interactive",
+        "ExitTimeOut": Self.exitTimeout,
         "StandardOutPath": log,
         "StandardErrorPath": log,
       ] as [String: Any], format: .xml, options: 0)
@@ -90,7 +93,7 @@ public struct LaunchAgent: Sendable {
   private func unload() async throws {
     guard try await launchctl("print", Self.service).status == 0 else { return }
     _ = try await launchctl("bootout", Self.service)
-    for _ in 0..<100 {
+    for _ in 0..<(Self.exitTimeout + 5) * 10 {
       if try await launchctl("print", Self.service).status != 0 { return }
       try await Task.sleep(for: .milliseconds(100))
     }

@@ -15,6 +15,7 @@ import Testing
     #expect(plist["ProgramArguments"] as? [String] == ["/opt/bin/hangerd"])
     #expect(plist["EnvironmentVariables"] as? [String: String] == ["HANGER_HOME": "/tmp/a b/"])
     #expect(plist["StandardErrorPath"] as? String == "/tmp/a b/logs/hangerd.log")
+    #expect(plist["ExitTimeOut"] as? Int == 30)
     #expect(agent.propertyListURL.lastPathComponent == "com.github.zunda-pixel.hangerd.plist")
   }
 
