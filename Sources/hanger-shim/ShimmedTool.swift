@@ -93,7 +93,7 @@ enum ShimmedTool: String {
     case .xcodebuild:
       XcodebuildArguments.runsTests(arguments)
     case .xcrun:
-      switch Self.launchedTool(in: arguments) {
+      switch XcrunArguments.launchedTool(in: arguments) {
       case .some((let index, "simctl")):
         SimctlArguments.needsCheck(Array(arguments[(index + 1)...]))
       case .some((let index, "xcodebuild")):
@@ -111,7 +111,7 @@ enum ShimmedTool: String {
     case .xcodebuild:
       return try XcodebuildArguments.check(arguments, against: simulators)
     case .xcrun:
-      guard let (index, tool) = Self.launchedTool(in: arguments) else { return arguments }
+      guard let (index, tool) = XcrunArguments.launchedTool(in: arguments) else { return arguments }
       let rest = Array(arguments[(index + 1)...])
       let checked =
         tool == "simctl"
@@ -119,21 +119,5 @@ enum ShimmedTool: String {
         : try XcodebuildArguments.check(rest, against: simulators)
       return Array(arguments[...index]) + checked
     }
-  }
-
-  static func launchedTool(in arguments: [String]) -> (index: Int, name: String)? {
-    var index = 0
-    while index < arguments.count {
-      let argument = arguments[index]
-      guard argument.hasPrefix("-") else {
-        return (index, URL(filePath: argument).lastPathComponent)
-      }
-      switch argument.drop(while: { $0 == "-" }) {
-      case "f", "find": return nil
-      case "sdk", "toolchain": index += 2
-      default: index += 1
-      }
-    }
-    return nil
   }
 }

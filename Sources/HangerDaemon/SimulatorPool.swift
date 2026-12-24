@@ -1,4 +1,3 @@
-import Darwin
 import Dispatch
 import Foundation
 import HangerCore
@@ -371,15 +370,11 @@ public actor SimulatorPool {
 
   private func watch(_ holder: SimulatorHolder) throws {
     guard case .process(let id) = holder, processWatchers[id] == nil else { return }
-    guard id > 0, kill(id, 0) == 0 || errno == EPERM else {
-      throw SimulatorPoolError.unknownProcess(id)
-    }
-    let source = DispatchSource.makeProcessSource(identifier: id, eventMask: .exit, queue: .global())
-    source.setEventHandler { [weak self] in
+    let watcher = ProcessWatcher.watch(id) { [weak self] in
       Task { await self?.holderEnded(holder) }
     }
-    source.activate()
-    processWatchers[id] = source
+    guard let watcher else { throw SimulatorPoolError.unknownProcess(id) }
+    processWatchers[id] = watcher
   }
 
   private func stopWatchingIfUnused(_ holder: SimulatorHolder) {

@@ -21,13 +21,42 @@ struct ShimCommand {
         fail("\(error)")
       }
     }
-    var argv = unsafe ([tool.path] + passed).map { unsafe strdup($0) } + [nil]
-    unsafe execv(tool.path, &argv)
-    fail("Cannot run \(tool.path): \(unsafe String(cString: strerror(errno)))")
+    let isQueued = await wait(for: tool, passed, in: session)
+    let error = ProcessImage.replace(
+      with: tool.path, arguments: passed,
+      environment: isQueued ? [Job.environmentVariable: "\(getpid())"] : [:])
+    fail("\(error)")
+  }
+
+  private static func wait(
+    for tool: ShimmedTool,
+    _ arguments: [String],
+    in session: UUID?
+  ) async -> Bool {
+    let directory = FileManager.default.currentDirectoryPath
+    guard let session, ProcessInfo.processInfo.environment[Job.environmentVariable] == nil,
+      let build = XcodeBuild(command: [tool.rawValue] + arguments, directory: directory)
+    else { return false }
+    let job = Job(
+      processID: getpid(), tool: "xcodebuild", directory: directory,
+      derivedData: build.derivedData, sessionID: session)
+    do {
+      try await DaemonClient().startJob(job) {
+        report("Waiting for other builds. `hanger job list` shows them.")
+      }
+      return true
+    } catch {
+      report("Building without waiting for other builds. \(error)")
+      return false
+    }
+  }
+
+  private static func report(_ message: String) {
+    FileHandle.standardError.write(Data("hanger: \(message)\n".utf8))
   }
 
   private static func fail(_ message: String) -> Never {
-    FileHandle.standardError.write(Data("hanger: \(message)\n".utf8))
+    report(message)
     exit(64)
   }
 }

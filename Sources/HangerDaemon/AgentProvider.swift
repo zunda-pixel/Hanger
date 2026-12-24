@@ -195,6 +195,7 @@ struct LoginShell {
   ) -> [String: String] {
     var environment = base
     environment["CLAUDECODE"] = nil
+    environment[Job.environmentVariable] = nil
     environment["TERM"] = "xterm-256color"
     environment["COLORTERM"] = "truecolor"
     environment["HANGER_SESSION_ID"] = sessionID

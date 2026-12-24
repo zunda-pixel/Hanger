@@ -165,6 +165,24 @@ hanger sim release
 - Simulators that something else booted are never lent out or shut down.
 - Simulators that Hanger booted shut down after five minutes without a holder, and when `hangerd` stops.
 
+## Sharing the processor
+
+Inside a session, `xcodebuild` waits until this Mac has room for another build. Elsewhere, and for other tools, ask
+for that yourself:
+
+```sh
+hanger run -- swift build
+hanger job list                           # builds that run or wait
+```
+
+- One build always runs. More run side by side when there are four cores and 8 GB of memory for each, and the Mac is
+  not busy, hot or short of memory.
+- Builds that use the same derived data run one after another, so they do not fail on a locked build database.
+  That is known for `xcodebuild` itself, not for scripts that call it.
+- What a build starts counts as part of it, so it does not wait again.
+- `hanger run` becomes the command: output, signals and the exit code are its own.
+- This is a guard rail too. Xcode, and commands started without Hanger, are not counted.
+
 ## Development
 
 Requires macOS 27 or later and Xcode 27 or later.
