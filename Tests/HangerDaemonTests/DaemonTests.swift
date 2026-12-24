@@ -548,6 +548,72 @@ import Testing
     }
   }
 
+  @Test func looksAtSimulatorsOnAnotherMac() async throws {
+    let phones = FakeSimulators([("A", "Phone"), ("B", "Phone")], booted: ["A"])
+    try await withPairedDaemons(farSimulators: phones) { near, far, host in
+      let client = near.on(host.id)
+      let image = try await client.screenshot(ScreenshotRequest(simulatorID: "A", display: "3"))
+      #expect(String(decoding: image, as: UTF8.self) == "A 3")
+      // Larger than what fits into one frame.
+      let large = try await client.screenshot(ScreenshotRequest(simulatorID: "A", display: "large"))
+      #expect(large.count == 20_000_007)
+      #expect(
+        try FileManager.default.contentsOfDirectory(
+          atPath: far.paths.uploads.path(percentEncoded: false)
+        ).isEmpty)
+      let text = Mutex("")
+      try await client.log(LogRequest(simulatorID: "A", past: "5m")) { data in
+        text.withLock { $0 += String(decoding: data, as: UTF8.self) }
+      }
+      #expect(text.withLock { $0 } == "first\nlast\n")
+
+      // Neither may reach a simulator that is off, or anything else simctl would take for one.
+      for id in ["B", "booted", "all"] {
+        await #expect(throws: DaemonClientError.self) {
+          try await client.screenshot(ScreenshotRequest(simulatorID: id))
+        }
+        await #expect(throws: DaemonClientError.self) {
+          try await client.log(LogRequest(simulatorID: id, past: "5m")) { _ in }
+        }
+      }
+      await #expect(throws: DaemonClientError.rejected("no such display")) {
+        try await client.screenshot(ScreenshotRequest(simulatorID: "A", display: "bad"))
+      }
+      await #expect(throws: DaemonClientError.rejected("bad predicate")) {
+        try await client.log(LogRequest(simulatorID: "A", predicate: "bad")) { _ in }
+      }
+    }
+  }
+
+  @Test func stopsLookingWhenNobodyWaitsForIt() async throws {
+    let phones = FakeSimulators([("A", "Phone")], booted: ["A"])
+    try await withPairedDaemons(farSimulators: phones) { near, _, host in
+      let client = near.on(host.id)
+      let log = Task { try await client.log(LogRequest(simulatorID: "A")) { _ in } }
+      let screenshot = Task {
+        _ = try await client.screenshot(ScreenshotRequest(simulatorID: "A", display: "slow"))
+      }
+      while await phones.openRequests < 2 { try await Task.sleep(for: .milliseconds(5)) }
+      for task in [log, screenshot] {
+        task.cancel()
+        _ = await task.result
+      }
+      while await phones.openRequests > 0 { try await Task.sleep(for: .milliseconds(5)) }
+    }
+  }
+
+  @Test func asksForTheLogInWordsItKnows() {
+    #expect(
+      LogRequest(simulatorID: "A", level: .debug, predicate: "x").command
+        == ["log", "stream", "--level", "debug", "--style", "compact", "--predicate", "x"])
+    #expect(
+      LogRequest(simulatorID: "A", level: .debug, past: "5m").command
+        == ["log", "show", "--last", "5m", "--info", "--debug", "--style", "compact"])
+    #expect(
+      LogRequest(simulatorID: "A", past: "5m").command
+        == ["log", "show", "--last", "5m", "--style", "compact"])
+  }
+
   @Test func saysThatTheConnectionWasLost() async throws {
     let output = Output()
     let run = Mutex<Task<Int32, any Error>?>(nil)

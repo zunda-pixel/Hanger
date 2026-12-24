@@ -149,6 +149,9 @@ plug-in, which generates its version information. `hangerd` has to be running al
 hanger sim take --device "iPhone 18 Pro"  # waits for a free one, boots it and prints its UDID
 hanger sim list
 hanger sim release
+hanger sim list --on "Mac Studio"
+hanger sim screenshot screen.png --on "Mac Studio"
+hanger sim log --on "Mac Studio" --predicate 'subsystem == "com.example.App"'
 ```
 
 - `--device` takes a device type, a simulator's name or a UDID. Leave it out to accept any iPhone or iPad.
@@ -162,6 +165,7 @@ hanger sim release
   themselves. That also covers work they do through Xcode, as long as they follow it.
 - This is a guard rail, not a sandbox. Xcode itself, `/usr/bin/xcrun` by its full path, and login shells other
   than zsh that an agent starts are not covered.
+- `hanger sim screenshot` and `hanger sim log` look at any running simulator, whoever holds it. They change nothing.
 - Simulators that something else booted are never lent out or shut down.
 - Simulators that Hanger booted shut down after five minutes without a holder, and when `hangerd` stops.
 

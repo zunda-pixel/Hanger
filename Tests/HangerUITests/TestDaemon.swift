@@ -8,6 +8,14 @@ private struct NoSimulators: SimulatorControl {
   func devices() async throws -> [SimulatorDevice] { [] }
   func boot(_ id: String) async throws {}
   func shutDown(_ id: String) async throws {}
+  func screenshot(
+    _ request: ScreenshotRequest,
+    to file: URL
+  ) {}
+  func log(
+    _ request: LogRequest,
+    onData: @escaping @Sendable (Data) async throws -> Void
+  ) {}
 }
 
 struct TestDaemon {

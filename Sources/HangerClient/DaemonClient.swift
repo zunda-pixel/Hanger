@@ -92,6 +92,40 @@ public struct DaemonClient: Sendable {
     return device
   }
 
+  public func screenshot(_ request: ScreenshotRequest) async throws -> Data {
+    var image = Data()
+    try await receiveOutput(of: .captureScreen(request)) { image.append($0) }
+    return image
+  }
+
+  public func log(
+    _ request: LogRequest,
+    onData: (Data) throws -> Void
+  ) async throws {
+    try await receiveOutput(of: .readLog(request), onData: onData)
+  }
+
+  private func receiveOutput(
+    of request: Request,
+    onData: (Data) throws -> Void
+  ) async throws {
+    let connection = try await connect()
+    defer { connection.cancel() }
+    try await send(request, on: connection)
+    while let frame = try await connection.receive() {
+      switch frame {
+      case .bytes(let data): try onData(data)
+      case .message(let data):
+        switch try JSONDecoder().decode(Response.self, from: data) {
+        case .outputEnded: return
+        case .failure(let message): throw DaemonClientError.rejected(message)
+        default: throw TransportError.unexpectedFrame
+        }
+      }
+    }
+    throw TransportError.closed
+  }
+
   public func releaseSimulator(_ release: SimulatorRelease) async throws -> [String] {
     guard case .released(let ids) = try await request(.releaseSimulator(release)) else {
       throw TransportError.unexpectedFrame
