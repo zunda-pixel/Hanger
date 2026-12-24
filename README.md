@@ -70,6 +70,8 @@ hanger sim release
   creating or deleting simulators is refused. `booted` means the one it holds.
 - In a session's zsh, `ZDOTDIR` points at a read-only directory that loads your own files. Edit those by
   their real path.
+- Claude Code and Codex sessions are connected to `hanger mcp`, so agents can borrow and return simulators
+  themselves. That also covers work they do through Xcode, as long as they follow it.
 - This is a guard rail, not a sandbox. Xcode itself, `/usr/bin/xcrun` by its full path, and login shells other
   than zsh that an agent starts are not covered.
 - Simulators that something else booted are never lent out or shut down.

@@ -27,6 +27,7 @@ let package = Package(
   dependencies: [
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2"),
     .package(url: "https://github.com/swiftlang/swift-subprocess", from: "1.0.0"),
+    .package(url: "https://github.com/modelcontextprotocol/swift-sdk", from: "1.0.0"),
   ],
   targets: [
     .target(name: "HangerCore"),
@@ -38,7 +39,13 @@ let package = Package(
         .product(name: "Subprocess", package: "swift-subprocess"),
       ]
     ),
-    .target(name: "HangerMCP", dependencies: ["HangerCore", "HangerClient"]),
+    .target(
+      name: "HangerMCP",
+      dependencies: [
+        "HangerCore", "HangerClient",
+        .product(name: "MCP", package: "swift-sdk"),
+      ]
+    ),
     .executableTarget(
       name: "hanger",
       dependencies: [
@@ -61,7 +68,8 @@ let package = Package(
     .testTarget(
       name: "HangerDaemonTests",
       dependencies: [
-        "HangerCore", "HangerClient", "HangerDaemon",
+        "HangerCore", "HangerClient", "HangerDaemon", "HangerMCP",
+        .product(name: "MCP", package: "swift-sdk"),
         .product(name: "Subprocess", package: "swift-subprocess"),
       ]
     ),

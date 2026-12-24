@@ -7,7 +7,7 @@ struct HangerCommand: AsyncParsableCommand {
     commandName: "hanger",
     abstract: "Run coding agents across your Macs and share their simulators.",
     version: HangerVersion.current,
-    subcommands: [SessionCommand.self, SimulatorCommand.self, DaemonCommand.self]
+    subcommands: [SessionCommand.self, SimulatorCommand.self, MCPCommand.self, DaemonCommand.self]
   )
 }
 

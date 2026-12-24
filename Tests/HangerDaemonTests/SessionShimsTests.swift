@@ -24,9 +24,13 @@ import Testing
     try Data("export PATH=\"/opt/mine:$PATH\" FROM_RC=yes\n".utf8)
       .write(to: config.appending(path: ".zshrc"))
 
+    let tools = root.appending(path: "tools")
+    try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(
+      at: tools.appending(path: "hanger-shim"), withDestinationURL: URL(filePath: "/usr/bin/true"))
     let shims = SessionShims(
       paths: HangerPaths(root: root.appending(path: "a b", directoryHint: .isDirectory)),
-      executable: URL(filePath: "/usr/bin/true"))
+      toolDirectory: tools)
     try shims.install()
     try shims.install()
     let environment = shims.environment(from: [

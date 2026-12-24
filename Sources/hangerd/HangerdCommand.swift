@@ -15,9 +15,7 @@ struct HangerdCommand: AsyncParsableCommand {
   func run() async throws {
     let paths = HangerPaths()
     let shims = Bundle.main.executableURL.map {
-      SessionShims(
-        paths: paths,
-        executable: $0.deletingLastPathComponent().appending(path: "hanger-shim"))
+      SessionShims(paths: paths, toolDirectory: $0.deletingLastPathComponent())
     }
     let server = DaemonServer(paths: paths, manager: SessionManager(shims: shims))
     let task = Task {

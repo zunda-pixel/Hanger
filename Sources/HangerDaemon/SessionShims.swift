@@ -5,17 +5,29 @@ public struct SessionShims: Sendable {
   private static let userDirectoryVariable = "HANGER_USER_ZDOTDIR"
   private static let tools = ["xcrun", "xcodebuild"]
 
+  private let root: URL
   private let executable: URL
+  private let client: URL
   private let commands: URL
   private let zsh: URL
 
   public init(
     paths: HangerPaths,
-    executable: URL
+    toolDirectory: URL
   ) {
-    self.executable = executable
+    root = paths.root
+    executable = toolDirectory.appending(path: "hanger-shim")
+    client = toolDirectory.appending(path: "hanger")
     commands = paths.root.appending(path: "shims", directoryHint: .isDirectory)
     zsh = paths.root.appending(path: "zsh", directoryHint: .isDirectory)
+  }
+
+  func connection(sessionID: String) -> HangerConnection {
+    HangerConnection(
+      command: client.path(percentEncoded: false),
+      environment: [
+        HangerPaths.homeVariable: Self.path(of: root), "HANGER_SESSION_ID": sessionID,
+      ])
   }
 
   func install() throws {
