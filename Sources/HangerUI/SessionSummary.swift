@@ -17,7 +17,8 @@ struct SessionSummary: Equatable, Identifiable {
     id = session.id
     hostID = host?.id
     agent = session.agent
-    title = URL(filePath: session.workingDirectory).lastPathComponent
+    title =
+      session.repositoryName ?? URL(filePath: session.workingDirectory).lastPathComponent
     directory = session.workingDirectory
     state = session.state
     let activity =

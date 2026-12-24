@@ -229,6 +229,8 @@ import Testing
         FileManager.default.fileExists(atPath: workspace.path + "/new.txt"))
       #expect(sessions.first { $0.id == direct.id }?.workingDirectory == source.directoryPath)
       #expect(sessions.first { $0.id == copied.id }?.workingDirectory == workspace.path)
+      // A copy lives in a folder named after its ID, which means nothing to the user.
+      #expect(sessions.map { SessionSummary($0, on: nil).title } == ["source", "source"])
       for session in sessions { _ = try await client.stopSession(session.id) }
 
       // The system refuses arguments this long. A copy without a session would only take up space.

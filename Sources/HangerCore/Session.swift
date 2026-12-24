@@ -38,6 +38,7 @@ public struct Session: Codable, Sendable, Identifiable, Equatable {
   public let id: UUID
   public let agent: AgentKind
   public let workingDirectory: String
+  public let repositoryName: String?
   public let createdAt: Date
   public var state: SessionState
 
@@ -45,12 +46,14 @@ public struct Session: Codable, Sendable, Identifiable, Equatable {
     id: UUID = UUID(),
     agent: AgentKind,
     workingDirectory: String,
+    repositoryName: String? = nil,
     createdAt: Date = Date(),
     state: SessionState = .running
   ) {
     self.id = id
     self.agent = agent
     self.workingDirectory = workingDirectory
+    self.repositoryName = repositoryName
     self.createdAt = createdAt
     self.state = state
   }

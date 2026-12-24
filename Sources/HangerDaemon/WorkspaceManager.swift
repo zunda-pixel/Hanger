@@ -309,11 +309,12 @@ public actor WorkspaceManager {
     return workspace
   }
 
-  func requireAvailable(_ directory: String) throws {
-    for workspace in records.map(\.workspace) where workspace.contains(directory) {
-      if workspace.purpose == .builds { throw WorkspaceError.onlyForBuilds(workspace) }
-      if removing.contains(workspace.id) { throw WorkspaceError.beingRemoved(workspace) }
-    }
+  func availableWorkspace(containing directory: String) throws -> Workspace? {
+    guard let workspace = records.map(\.workspace).first(where: { $0.contains(directory) })
+    else { return nil }
+    if workspace.purpose == .builds { throw WorkspaceError.onlyForBuilds(workspace) }
+    if removing.contains(workspace.id) { throw WorkspaceError.beingRemoved(workspace) }
+    return workspace
   }
 
   private func createScratch() throws {
