@@ -27,22 +27,36 @@ import Testing
     let connection = HangerConnection(
       command: "/a b/\"hanger", environment: ["HANGER_SESSION_ID": "ID", "HANGER_HOME": "/日本"])
     var request = SessionRequest(agent: .claude, workingDirectory: "/", resume: .latest)
-    let claude = try request.agentCommand(connection: connection)
+    let claude = try request.agentCommand(connection: connection).arguments
     #expect(
-      claude.arguments == [
-        #"--mcp-config={"mcpServers":{"hanger":{"args":["mcp"],"command":"/a b/\"hanger","env":{"HANGER_HOME":"/日本","HANGER_SESSION_ID":"ID"}}}}"#,
-        "--continue",
-      ])
+      claude.first
+        == #"--mcp-config={"mcpServers":{"hanger":{"args":["mcp"],"command":"/a b/\"hanger","env":{"HANGER_HOME":"/日本","HANGER_SESSION_ID":"ID"}}}}"#
+    )
+    #expect(claude.last == "--continue")
+    #expect(claude.count == 3)
+    #expect(claude[1].hasPrefix(#"--settings={"hooks":{"#))
+    #expect(
+      claude[1].contains(
+        #""Stop":[{"hooks":[{"args":["hook","waiting"],"command":"/a b/\"hanger","timeout":3,"type":"command"}]}]"#
+      ))
+
     request.agent = .codex
-    let codex = try request.agentCommand(connection: connection)
+    let codex = try request.agentCommand(connection: connection).arguments
     #expect(
-      codex.arguments == [
+      codex.prefix(8) == [
         "-c", #"mcp_servers.hanger.command="/a b/\"hanger""#,
         "-c", #"mcp_servers.hanger.args=["mcp"]"#,
         "-c", #"mcp_servers.hanger.env={ HANGER_HOME = "/日本", HANGER_SESSION_ID = "ID" }"#,
         "-c", "mcp_servers.hanger.tool_timeout_sec=86400",
-        "resume", "--last",
       ])
+    #expect(
+      codex.contains(
+        #"hooks.SessionStart=[{ matcher="startup|resume|clear", hooks=[{ type="command", command="'/a b/\"hanger' hook waiting", timeout=3 }] }]"#
+      ))
+    #expect(codex.contains { $0.hasPrefix(#"hooks.PreToolUse=[{ matcher="^request_user_input$""#) })
+    #expect(codex.suffix(2) == ["resume", "--last"])
+    #expect(!codex.contains { $0.hasPrefix("hooks.") && $0.contains("ID") })
+
     request.executable = "/bin/sh"
     #expect(try request.agentCommand(connection: connection).arguments == ["resume", "--last"])
   }

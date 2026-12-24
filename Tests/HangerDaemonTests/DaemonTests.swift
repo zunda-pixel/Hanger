@@ -333,6 +333,39 @@ import Testing
     }
   }
 
+  @Test func agentsReportWhatTheyAreDoing() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(request("read line"))
+      #expect(try await client.report(ActivityReport(.waiting), for: session.id).state == .waitingForInput)
+      #expect(try await client.sessions().map(\.state) == [.waitingForInput])
+      #expect(try await client.report(ActivityReport(.running), for: session.id).state == .running)
+      let stopped = try await client.stopSession(session.id)
+      #expect(try await client.report(ActivityReport(.waiting), for: session.id).state == stopped.state)
+      await #expect(throws: DaemonClientError.self) {
+        try await client.report(ActivityReport(.waiting), for: UUID())
+      }
+    }
+  }
+
+  @Test func aSubagentDoesNotHideThatTheAgentWaits() async throws {
+    try await withDaemon { client, _ in
+      let id = try await client.createSession(request("read line")).id
+      func state(
+        after activity: AgentActivity,
+        by subagent: String? = nil
+      ) async throws -> SessionState {
+        try await client.report(ActivityReport(activity, subagentID: subagent), for: id).state
+      }
+      #expect(try await state(after: .waiting) == .waitingForInput)
+      #expect(try await state(after: .running, by: "a") == .waitingForInput)
+      #expect(try await state(after: .waiting, by: "a") == .waitingForInput)
+      #expect(try await state(after: .running) == .waitingForInput)
+      #expect(try await state(after: .running, by: "a") == .running)
+      #expect(try await state(after: .waiting, by: "b") == .waitingForInput)
+      #expect(try await state(after: .prompted) == .running)
+    }
+  }
+
   @Test func rejectsBadRequests() async throws {
     try await withDaemon { client, _ in
       await #expect(throws: DaemonClientError.self) { try await client.stopSession(UUID()) }
