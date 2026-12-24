@@ -1,5 +1,8 @@
 import ArgumentParser
+import Dispatch
+import Foundation
 import HangerCore
+import HangerDaemon
 
 @main
 struct HangerdCommand: AsyncParsableCommand {
@@ -10,6 +13,25 @@ struct HangerdCommand: AsyncParsableCommand {
   )
 
   func run() async throws {
-    throw ValidationError("hangerd cannot serve requests yet.")
+    let paths = HangerPaths()
+    let server = DaemonServer(paths: paths, manager: SessionManager())
+    let task = Task {
+      try await server.run {
+        let line = "hangerd is listening on \(paths.socket.path(percentEncoded: false))\n"
+        FileHandle.standardError.write(Data(line.utf8))
+      }
+    }
+    let sources = [SIGTERM, SIGINT].map { number in
+      signal(number, SIG_IGN)
+      let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+      source.setEventHandler { task.cancel() }
+      source.activate()
+      return source
+    }
+    defer { sources.forEach { $0.cancel() } }
+    do {
+      try await task.value
+    } catch is CancellationError {
+    }
   }
 }

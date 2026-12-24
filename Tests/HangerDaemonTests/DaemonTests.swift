@@ -1,0 +1,313 @@
+import Foundation
+import HangerClient
+import HangerCore
+import Synchronization
+import Testing
+
+@testable import HangerDaemon
+
+/// Runs a real daemon on a real socket, with `/bin/sh` standing in for the agent.
+@Suite(.timeLimit(.minutes(1))) struct DaemonTests {
+  private func withDaemon(
+    gracePeriod: Duration = .seconds(5),
+    _ body: (DaemonClient, HangerPaths) async throws -> Void
+  ) async throws {
+    // The usual temporary directory is too long for a socket path.
+    let root = URL(filePath: "/tmp/hanger-test-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: root) }
+    // An empty ZDOTDIR and HOME keep the developer's own shell setup out of the tests.
+    let home = root.appending(path: "home")
+    try FileManager.default.createDirectory(
+      at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o700], ofItemAtPath: root.path(percentEncoded: false))
+    let homePath = home.path(percentEncoded: false)
+    let environment = [
+      "SHELL": "/bin/zsh", "HOME": homePath, "ZDOTDIR": homePath, "PATH": "/usr/bin:/bin",
+      "CLAUDECODE": "1",
+    ]
+    let paths = HangerPaths(root: root)
+    let server = DaemonServer(
+      paths: paths,
+      manager: SessionManager(environment: environment, stopGracePeriod: gracePeriod))
+    let (ready, continuation) = AsyncStream.makeStream(of: Void.self)
+    let task = Task {
+      defer { continuation.finish() }
+      try await server.run { continuation.yield() }
+    }
+    for await _ in ready { break }
+    do {
+      try await body(DaemonClient(paths: paths), paths)
+    } catch {
+      task.cancel()
+      _ = await task.result
+      throw error
+    }
+    task.cancel()
+    _ = await task.result
+  }
+
+  private func request(
+    _ script: String,
+    size: TerminalSize = .standard
+  ) -> SessionRequest {
+    SessionRequest(
+      agent: .claude, workingDirectory: "/private/tmp", arguments: ["-c", script],
+      executable: "/bin/sh", size: size)
+  }
+
+  private func read(
+    _ attached: AttachedSession,
+    until marker: String
+  ) async throws -> String {
+    var text = Data()
+    while !String(decoding: text, as: UTF8.self).contains(marker) {
+      guard case .output(let data) = try await attached.nextEvent() else {
+        Issue.record("Ended before \(marker): \(String(decoding: text, as: UTF8.self))")
+        break
+      }
+      text.append(data)
+    }
+    return String(decoding: text, as: UTF8.self)
+  }
+
+  private func readToEnd(_ attached: AttachedSession) async throws -> (text: String, code: Int32?) {
+    var text = Data()
+    while let event = try await attached.nextEvent() {
+      switch event {
+      case .output(let data): text.append(data)
+      case .exited(let code): return (String(decoding: text, as: UTF8.self), code)
+      }
+    }
+    return (String(decoding: text, as: UTF8.self), nil)
+  }
+
+  @Test func reportsStatus() async throws {
+    try await withDaemon { client, _ in
+      let status = try await client.status()
+      #expect(status.version == HangerVersion.current)
+    }
+  }
+
+  @Test func reportsAMissingDaemon() async {
+    let client = DaemonClient(paths: HangerPaths(root: URL(filePath: "/tmp/hanger-nowhere")))
+    await #expect(throws: DaemonClientError.notRunning) { try await client.status() }
+  }
+
+  @Test func givesTheAgentARealTerminal() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(
+        request(
+          #"tty; ps -o tty= -p $$; stty size; pwd; echo "nested=[$CLAUDECODE] id=$HANGER_SESSION_ID"; exit 3"#,
+          size: TerminalSize(columns: 101, rows: 33)))
+      let attached = try await client.attach(
+        to: session.id, size: TerminalSize(columns: 101, rows: 33))
+      let (text, code) = try await readToEnd(attached)
+      #expect(code == 3)
+      let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+      #expect(lines.count == 5, "\(text)")
+      #expect(lines[0].hasPrefix("/dev/ttys"))
+      // The controlling terminal, not just the open one. Ctrl-C depends on it.
+      #expect(lines[0] == "/dev/\(lines[1])")
+      #expect(lines[2] == "33 101")
+      #expect(lines[3] == "/private/tmp")
+      #expect(lines[4] == "nested=[] id=\(session.id.uuidString)")
+    }
+  }
+
+  @Test func sessionSurvivesDetachingAndReplaysOutput() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(
+        request("echo first; read line; echo got-$line; read line; echo done-$line"))
+      let first = try await client.attach(to: session.id, size: .standard)
+      _ = try await read(first, until: "first")
+      try await first.send(Data("one\r".utf8))
+      _ = try await read(first, until: "got-one")
+      first.detach()
+
+      #expect(try await client.sessions().map(\.state) == [.running])
+      let second = try await client.attach(to: session.id, size: .standard)
+      let replay = try await read(second, until: "got-one")
+      #expect(replay.contains("first"))
+      try await second.send(Data("two\r".utf8))
+      let (rest, code) = try await readToEnd(second)
+      #expect(rest.contains("done-two"))
+      #expect(code == 0)
+    }
+  }
+
+  @Test func severalClientsSeeTheSameSession() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(request("echo ready; read line; echo got-$line"))
+      let one = try await client.attach(to: session.id, size: .standard)
+      let two = try await client.attach(to: session.id, size: .standard)
+      _ = try await read(one, until: "ready")
+      _ = try await read(two, until: "ready")
+      try await one.send(Data("hi\r".utf8))
+      #expect(try await readToEnd(one).text.contains("got-hi"))
+      #expect(try await readToEnd(two).text.contains("got-hi"))
+    }
+  }
+
+  @Test func resizeAndControlCReachTheAgent() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(
+        request("trap 'stty size' WINCH; trap 'echo interrupted; exit 7' INT; echo ready; while :; do sleep 0.05; done"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      _ = try await read(attached, until: "ready")
+      try await attached.resize(TerminalSize(columns: 120, rows: 40))
+      _ = try await read(attached, until: "40 120")
+      try await attached.send(Data([0x03]))
+      let (text, code) = try await readToEnd(attached)
+      #expect(text.contains("interrupted"))
+      #expect(code == 7)
+    }
+  }
+
+  @Test func deliversLargeOutputCompletelyAndInOrder() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(
+        request("read go; i=0; while [ $i -lt 20000 ]; do echo line-$i; i=$((i+1)); done"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      try await attached.send(Data("\r".utf8))
+      let (text, code) = try await readToEnd(attached)
+      let numbers = text.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("line-") }
+        .compactMap { Int($0.dropFirst(5)) }
+      #expect(numbers == Array(0..<20000))
+      #expect(code == 0)
+    }
+  }
+
+  @Test func inputSentJustBeforeDetachingArrives() async throws {
+    try await withDaemon { client, paths in
+      for attempt in 0..<10 {
+        let file = paths.root.appending(path: "got-\(attempt)").path(percentEncoded: false)
+        let session = try await client.createSession(
+          request("stty -echo; while :; do echo $RANDOM; done & read line; echo $line > \(file); wait"))
+        let attached = try await client.attach(to: session.id, size: .standard)
+        for _ in 0..<20 { _ = try await attached.nextEvent() }
+        try await attached.send(Data("hello\r".utf8))
+        attached.detach()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !FileManager.default.fileExists(atPath: file), ContinuousClock.now < deadline {
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(FileManager.default.fileExists(atPath: file), "attempt \(attempt)")
+        _ = try await client.stopSession(session.id)
+      }
+    }
+  }
+
+  @Test func aSlowClientStaysConnected() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(
+        request("read go; yes 0123456789abcdef | head -c 9000000; echo; echo the-end"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      try await attached.send(Data("\r".utf8))
+      while try await client.sessions().first?.state.isAlive == true {
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      let (text, code) = try await readToEnd(attached)
+      #expect(code == 0)
+      #expect(text.contains("the-end"))
+    }
+  }
+
+  @Test func shutsDownWhileAnAgentIgnoresALargePaste() async throws {
+    try await withDaemon { client, _ in
+      let session = try await client.createSession(request("stty raw; echo ready; sleep 100"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      _ = try await read(attached, until: "ready")
+      let paste = Task {
+        for _ in 0..<64 { try await attached.send(Data(repeating: 0x61, count: 256 * 1024)) }
+      }
+      try await Task.sleep(for: .milliseconds(300))
+      paste.cancel()
+    }
+  }
+
+  @Test func stopKillsAnAgentThatIgnoresTheRequest() async throws {
+    try await withDaemon(gracePeriod: .milliseconds(200)) { client, _ in
+      let session = try await client.createSession(
+        request("trap '' HUP TERM; echo ready; while :; do sleep 0.05; done"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      _ = try await read(attached, until: "ready")
+      let stopped = try await client.stopSession(session.id)
+      #expect(stopped.state == .exited(code: 128 + SIGKILL))
+    }
+  }
+
+  @Test func shutdownKillsAnAgentThatIgnoresTheRequest() async throws {
+    let processID = Mutex<pid_t?>(nil)
+    try await withDaemon(gracePeriod: .milliseconds(200)) { client, _ in
+      let session = try await client.createSession(
+        request("trap '' HUP TERM; echo pid=$$.; while :; do sleep 0.05; done"))
+      let attached = try await client.attach(to: session.id, size: .standard)
+      let text = try await read(attached, until: ".")
+      let match = try #require(text.firstMatch(of: /pid=(\d+)\./))
+      processID.withLock { $0 = pid_t(match.1) }
+    }
+    let id = try #require(processID.withLock { $0 })
+    #expect(kill(id, 0) == -1 && errno == ESRCH)
+  }
+
+  @Test func worksInADirectoryReachedThroughASymbolicLink() async throws {
+    try await withDaemon { client, _ in
+      var linked = request("exit 0")
+      linked.workingDirectory = "/tmp"
+      let session = try await client.createSession(linked)
+      #expect(session.workingDirectory == "/tmp")
+    }
+  }
+
+  @Test func rejectsBadRequests() async throws {
+    try await withDaemon { client, _ in
+      await #expect(throws: DaemonClientError.self) { try await client.stopSession(UUID()) }
+      var missing = request("true")
+      missing.workingDirectory = "/nonexistent"
+      await #expect(throws: DaemonClientError.rejected("/nonexistent is not a directory.")) {
+        try await client.createSession(missing)
+      }
+      let sessions = try await client.sessions()
+      #expect(sessions.isEmpty)
+    }
+  }
+
+  @Test func onlyOneDaemonRunsPerHome() async throws {
+    try await withDaemon { client, paths in
+      let second = DaemonServer(paths: paths, manager: SessionManager(environment: [:]))
+      await #expect(throws: DaemonStartError.self) { try await second.run() }
+      let sessions = try await client.sessions()
+      #expect(sessions.isEmpty)
+    }
+  }
+
+  @Test func replacesASocketLeftByACrash() async throws {
+    let root = URL(filePath: "/tmp/hanger-test-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(
+      at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let paths = HangerPaths(root: root)
+    try Data().write(to: paths.socket)
+    let server = DaemonServer(paths: paths, manager: SessionManager(environment: [:]))
+    let (ready, continuation) = AsyncStream.makeStream(of: Void.self)
+    let task = Task {
+      defer { continuation.finish() }
+      try await server.run { continuation.yield() }
+    }
+    for await _ in ready { break }
+    #expect(try await DaemonClient(paths: paths).sessions().isEmpty)
+    task.cancel()
+    _ = await task.result
+  }
+
+  @Test func refusesADirectoryOthersCanEnter() async throws {
+    let root = URL(filePath: "/tmp/hanger-test-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(
+      at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+    let server = DaemonServer(
+      paths: HangerPaths(root: root), manager: SessionManager(environment: [:]))
+    await #expect(throws: DaemonStartError.self) { try await server.run() }
+  }
+}
