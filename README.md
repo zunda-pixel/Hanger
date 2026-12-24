@@ -3,8 +3,8 @@
 Run Claude Code and Codex across several Macs, and let them share the iOS simulators you already have.
 
 > [!NOTE]
-> Hanger is at an early stage. The package layout is in place, but no feature works yet.
-> Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
+> Hanger is at an early stage. It can run agent sessions on paired Macs, with a copy of your code, and share
+> simulators within each Mac. The app shows how busy your Macs are and opens their sessions. Progress is tracked in the [milestone issues](https://github.com/zunda-pixel/Hanger/issues).
 
 ## Why
 
@@ -28,10 +28,136 @@ network or Tailscale.
 |---|---|
 | `HangerCore` | Shared models and paths |
 | `HangerDaemon`, `hangerd` | The daemon |
+| `HangerGit` | Packs up a repository to send to another Mac |
 | `HangerClient` | Client library for the CLI, the MCP server and the app |
 | `hanger` | Command-line tool |
 | `HangerMCP` | MCP server for agents |
+| `HangerUI`, `App/` | The Mac app |
 | `hanger-shim` | Stands in for `xcrun` and `xcodebuild` inside a session |
+
+## Using sessions
+
+```sh
+swift build -c release
+.build/release/hanger daemon install        # start hangerd now and at every login
+.build/release/hanger session new --agent claude --repo ~/src/my-app
+```
+
+Press Control-] to detach. The agent keeps running, and any terminal on this Mac or a paired one can pick it
+up again.
+
+```sh
+hanger session list
+hanger session attach 1a2b                  # the start of an ID is enough
+hanger session stop 1a2b
+hanger session new --agent codex --continue # resume the latest conversation
+```
+
+- Agents start through your login shell (zsh or bash), so they are found on your usual `PATH`. For one that is
+  not, pass `--executable`.
+- `session list` shows `waiting` when the agent has finished, or needs an answer or an approval. After you
+  approve a tool, it shows `running` once that tool is done.
+- Codex asks you to review Hanger's hooks the first time, and reports nothing until you trust them.
+- If you pass your own `--settings` to Claude Code, the state stays `running`.
+- Sessions end when `hangerd` stops. Use `--continue` or `--resume` to pick the conversation up again.
+- Keep `hangerd` and `hanger-shim` next to `hanger`, and run `hanger daemon install` again after moving them.
+
+## Pairing Macs
+
+Run this on one Mac. It prints a code that works once, for ten minutes.
+
+```sh
+hanger host invite
+```
+
+Then run this on the other one, with the first Mac's ID or name:
+
+```sh
+hanger host nearby                          # Macs on this network that can be paired
+hanger host pair "Mac Studio" XXXX-XXXX-XXXX-XXXX
+hanger host list
+hanger host remove "Mac Studio"             # run it on both Macs
+```
+
+- **A paired Mac can run any command on the other one, as you.** Only pair Macs you own.
+- Macs talk over TLS, and each accepts only the certificates it saw while pairing. Their keys are in
+  `hangerd`'s own directory, which only you can read.
+- `hangerd` listens only while an invitation is open or a Mac is paired. It uses port 7423, or the
+  `HANGER_PORT` set when you ran `hanger daemon install`, and turns away addresses outside the local network
+  and Tailscale.
+- Macs on the same network find each other with Bonjour, even after an address changes. While `hangerd`
+  listens, anyone on the network can see the Mac's name and that it runs Hanger.
+- For Macs on different networks, install [Tailscale](https://tailscale.com) on both, and use the name or
+  the 100.x address it gives them: `hanger host pair mac-studio.tail1234.ts.net XXXX-…`.
+
+Once Macs are paired, start sessions on either of them and use them from both:
+
+```sh
+hanger session new --on "Mac Studio" --agent claude --repo ~/src/my-app
+hanger session new --on auto --agent claude   # the Mac with the most room
+hanger session list                         # sessions on every paired Mac
+hanger session attach 1a2b                  # wherever it runs
+hanger host status                          # how busy each Mac and session is
+```
+
+- A session keeps running on its Mac when the connection drops. Attach again to continue.
+- `--on auto` compares idle cores, free memory and running sessions, and avoids Macs that are hot, short of
+  memory or low on disk. This Mac wins when the others are hardly better. Every Mac needs the agent installed
+  and signed in, as Hanger does not check that.
+
+### Your code on the other Mac
+
+`--on` gives the session its own copy of the repository, on a new branch, with your uncommitted changes.
+Your own files, index and branches do not change. The first copy sends the whole history, and later ones only what is
+new.
+
+```sh
+hanger workspace list --on "Mac Studio"
+hanger workspace remove 5f6e --on "Mac Studio"
+```
+
+- The agent's work stays on the other Mac until it is pushed. `origin` is the same as in your repository, and
+  pushing needs that Mac's own access to it.
+- Files that Git ignores, such as `.env`, are not sent, nor are changes you hid with `skip-worktree`. Git LFS
+  files arrive as pointers. Submodules and other repositories inside yours arrive empty.
+- Copies are in `~/Hanger/workspaces` and stay until you remove them. `remove` refuses while a session runs
+  there, or when there are changes, commits or stashes that are on no remote branch. After a squash merge, use
+  `--force`. Ignored files are deleted.
+- The history the copies share stays in `hangerd`'s `repositories` directory, so that the next copy is quick to
+  send.
+- Pass `--workspace 5f6e` to work in a copy again, for example with `--continue`. Pass `--no-copy` to use a
+  directory that already exists there at the same path.
+
+## The app
+
+Open `App/Hanger.xcodeproj` in Xcode and run it. The first time, Xcode asks whether to trust SwiftTerm's build
+plug-in, which generates its version information. `hangerd` has to be running already.
+
+- The sidebar lists this Mac and the paired ones with their load, and the sessions on each.
+- Select a session to use its terminal. Choosing something else detaches, and the session keeps running.
+- Session > Stop Session… ends the agent.
+
+## Sharing simulators
+
+```sh
+hanger sim take --device "iPhone 18 Pro"  # waits for a free one, boots it and prints its UDID
+hanger sim list
+hanger sim release
+```
+
+- `--device` takes a device type, a simulator's name or a UDID. Leave it out to accept any iPhone or iPad.
+- Inside a session the simulator belongs to that session. Elsewhere, say which process it belongs to with
+  `--owner-pid $$`. Either way, it is returned when its holder ends.
+- Inside a session, `xcrun simctl` and `xcodebuild test` only work on the simulator the session holds, and
+  creating or deleting simulators is refused. `booted` means the one it holds.
+- In a session's zsh, `ZDOTDIR` points at a read-only directory that loads your own files. Edit those by
+  their real path.
+- Claude Code and Codex sessions are connected to `hanger mcp`, so agents can borrow and return simulators
+  themselves. That also covers work they do through Xcode, as long as they follow it.
+- This is a guard rail, not a sandbox. Xcode itself, `/usr/bin/xcrun` by its full path, and login shells other
+  than zsh that an agent starts are not covered.
+- Simulators that something else booted are never lent out or shut down.
+- Simulators that Hanger booted shut down after five minutes without a holder, and when `hangerd` stops.
 
 ## Development
 
