@@ -8,7 +8,6 @@ public struct CommandRunner: Sendable {
   private static let gate =
     #"read -r hanger_go || exit 1; unset hanger_go; export HANGER_JOB=$$; exec "$0" "$@" </dev/null"#
   private static let signalExitCode: Int32 = 128
-  private static let chunkLength = 1024 * 1024
 
   private let environment: [String: String]
   private let stopGracePeriod: Duration
@@ -48,46 +47,23 @@ public struct CommandRunner: Sendable {
       platformOptions: options,
       input: .inputWriter, output: .sequence, error: .sequence
     ) { execution in
-      let (isDone, done) = AsyncStream.makeStream(of: Void.self)
-      try await withThrowingTaskGroup { group in
-        group.addTask {
-          try await waitForRoom(
-            Job(
-              processID: execution.processIdentifier.value,
-              tool: URL(filePath: tool).lastPathComponent, directory: directory,
-              derivedData: command.derivedData))
-          _ = try await execution.standardInputWriter.write("\n")
-          try await execution.standardInputWriter.finish()
-          async let output: Void = Self.forward(
-            execution.standardOutput, as: .standardOutput, to: onData)
-          async let error: Void = Self.forward(
-            execution.standardError, as: .standardError, to: onData)
-          _ = try await (output, error)
-          done.finish()
-        }
-        group.addTask {
-          for await _ in isDone {}
-          guard Task.isCancelled else { return }
-          await execution.teardown(using: teardown)
-          try? execution.send(signal: .kill, toProcessGroup: true)
-        }
-        defer { group.cancelAll() }
-        while try await group.next() != nil {}
+      try await execution.forwardOutput(stoppingWith: teardown) {
+        try await waitForRoom(
+          Job(
+            processID: execution.processIdentifier.value,
+            tool: URL(filePath: tool).lastPathComponent, directory: directory,
+            derivedData: command.derivedData))
+        _ = try await execution.standardInputWriter.write("\n")
+        try await execution.standardInputWriter.finish()
+      } toStandardOutput: {
+        try await onData(RunData(.standardOutput, $0))
+      } toStandardError: {
+        try await onData(RunData(.standardError, $0))
       }
     }
     return switch result.terminationStatus {
     case .exited(let code): code
     case .signaled(let signal): Self.signalExitCode + signal
-    }
-  }
-
-  private static func forward(
-    _ buffers: SubprocessOutputSequence,
-    as kind: RunData.Kind,
-    to onData: @Sendable (RunData) async throws -> Void
-  ) async throws {
-    for try await buffer in buffers {
-      try await onData(RunData(kind, Data(buffer: buffer)))
     }
   }
 
@@ -103,11 +79,7 @@ public struct CommandRunner: Sendable {
     let archive = scratch.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: archive) }
     try await DirectoryArchive.pack(bundle, into: archive)
-    let file = try FileHandle(forReadingFrom: archive)
-    defer { try? file.close() }
-    while let data = try file.read(upToCount: Self.chunkLength), !data.isEmpty {
-      try await onData(RunData(.resultBundle, data))
-    }
+    try await archive.forEachChunk { try await onData(RunData(.resultBundle, $0)) }
   }
 }
 

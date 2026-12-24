@@ -136,7 +136,8 @@ public final class DaemonServer: Sendable {
   ) async throws {
     switch request {
     case .createSession, .listSessions, .stopSession, .attach, .listCommits, .createWorkspace,
-      .listWorkspaces, .removeWorkspace, .measureResources, .listSimulators, .run:
+      .listWorkspaces, .removeWorkspace, .measureResources, .listSimulators, .run,
+      .captureScreen, .readLog:
       try await handle(request, on: connection)
     default:
       try await connection.send(
@@ -186,6 +187,21 @@ public final class DaemonServer: Sendable {
       try await answer(connection) { [self] in .simulator(try await takeSimulator(request)) }
     case .releaseSimulator(let release):
       try await connection.send(Response.released(simulatorIDs: simulators.release(release)))
+    case .captureScreen(let request):
+      try await answer(connection) { [simulators, paths] in
+        try FileManager.default.createDirectory(
+          at: paths.uploads, withIntermediateDirectories: true)
+        let file = paths.uploads.appending(path: "\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await simulators.screenshot(request, to: file)
+        try await file.forEachChunk { try await connection.send(.bytes($0)) }
+        return .outputEnded
+      }
+    case .readLog(let request):
+      try await answer(connection) { [simulators] in
+        try await simulators.log(request) { try await connection.send(.bytes($0)) }
+        return .outputEnded
+      }
     case .startJob(let job):
       try await answer(connection) { [jobs] in
         try await jobs.start(job)

@@ -1,3 +1,4 @@
+import ArgumentParser
 import Foundation
 import HangerCore
 import Testing
@@ -25,5 +26,35 @@ import Testing
         iPhone 18 Pro 1  iOS 27.3  process 42  booted  U1
         Waiting: process 43 for iPhone 18 Pro
         """)
+  }
+
+  @Test func choosesARunningSimulator() throws {
+    let session = SimulatorHolder.session(UUID())
+    func status(
+      _ id: String,
+      isBooted: Bool = true,
+      _ availability: SimulatorAvailability = .usedOutsideHanger
+    ) -> SimulatorStatus {
+      SimulatorStatus(
+        device: SimulatorDevice(
+          id: id, name: "Phone \(id)", type: "Phone", runtime: "iOS 27.3", isBooted: isBooted),
+        availability: availability)
+    }
+    func find(
+      _ query: String?,
+      _ simulators: SimulatorStatus...
+    ) throws -> String {
+      try RunningSimulatorOptions.find(
+        query, heldBy: session, in: SimulatorOverview(simulators: simulators, waiting: []))
+    }
+    let off = status("0", isBooted: false, .free)
+    #expect(try find(nil, off, status("1")) == "1")
+    #expect(try find("phone 2", off, status("1"), status("2")) == "2")
+    // The one that the session holds comes first, but only if it is the one asked for.
+    #expect(try find(nil, status("1"), status("2", .lent(to: session))) == "2")
+    #expect(try find("phone 1", status("1"), status("2", .lent(to: session))) == "1")
+    #expect(throws: ValidationError.self) { try find(nil, status("1"), status("2")) }
+    #expect(throws: ValidationError.self) { try find("Phone 0", off, status("1")) }
+    #expect(throws: ValidationError.self) { try find(nil, off) }
   }
 }

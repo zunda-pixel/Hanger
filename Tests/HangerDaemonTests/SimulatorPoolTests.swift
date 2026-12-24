@@ -8,6 +8,7 @@ actor FakeSimulators: SimulatorControl {
   private(set) var booted: Set<String>
   private(set) var booting: Set<String> = []
   private(set) var log: [String] = []
+  private(set) var openRequests = 0
   private var failsToBoot = false
   private var failsToShutDown = false
   private var listFailures = 0
@@ -36,6 +37,33 @@ actor FakeSimulators: SimulatorControl {
         id: $0.id, name: "\($0.type) \($0.id)", type: $0.type, runtime: "iOS 27.3",
         isBooted: booted.contains($0.id) || booting.contains($0.id))
     } + others
+  }
+
+  func screenshot(
+    _ request: ScreenshotRequest,
+    to file: URL
+  ) async throws {
+    if request.display == "bad" { throw SimctlError(description: "no such display") }
+    if request.display == "slow" { try await stayOpen() }
+    let size = request.display == "large" ? 20_000_000 : 0
+    try (Data("\(request.simulatorID) \(request.display ?? "main")".utf8) + Data(count: size)).write(
+      to: file)
+  }
+
+  func log(
+    _ request: LogRequest,
+    onData: @escaping @Sendable (Data) async throws -> Void
+  ) async throws {
+    try await onData(Data("first\n".utf8))
+    if request.predicate == "bad" { throw SimctlError(description: "bad predicate") }
+    if request.past == nil { try await stayOpen() }
+    try await onData(Data("last\n".utf8))
+  }
+
+  private func stayOpen() async throws {
+    openRequests += 1
+    defer { openRequests -= 1 }
+    try await Task.sleep(for: .seconds(60))
   }
 
   func boot(_ id: String) async throws {

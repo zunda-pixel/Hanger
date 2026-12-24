@@ -20,6 +20,10 @@ struct SimulatorPoolError: Error, Equatable, CustomStringConvertible {
     Self(description: "You already hold \(device.name) (\(device.id)). Release it first.")
   }
 
+  static func notRunning(_ id: String) -> Self {
+    Self(description: "No simulator with the UDID \(id) is running.")
+  }
+
   static func unknownProcess(_ id: Int32) -> Self {
     Self(description: "There is no process \(id) to hold the simulator.")
   }
@@ -91,6 +95,28 @@ public actor SimulatorPool {
     return SimulatorOverview(
       simulators: devices.map { SimulatorStatus(device: $0, availability: availability(of: $0)) },
       waiting: waiters.map(\.request))
+  }
+
+  nonisolated func screenshot(
+    _ request: ScreenshotRequest,
+    to file: URL
+  ) async throws {
+    try await requireRunning(request.simulatorID)
+    try await control.screenshot(request, to: file)
+  }
+
+  nonisolated func log(
+    _ request: LogRequest,
+    onData: @escaping @Sendable (Data) async throws -> Void
+  ) async throws {
+    try await requireRunning(request.simulatorID)
+    try await control.log(request, onData: onData)
+  }
+
+  private nonisolated func requireRunning(_ id: String) async throws {
+    guard try await control.devices().contains(where: { $0.id == id && $0.isBooted }) else {
+      throw SimulatorPoolError.notRunning(id)
+    }
   }
 
   func take(_ request: SimulatorRequest) async throws -> SimulatorDevice {

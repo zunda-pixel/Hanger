@@ -75,6 +75,8 @@ public indirect enum Request: Codable, Sendable, Equatable {
   case createWorkspace(WorkspaceRequest)
   case listWorkspaces
   case run(RunRequest)
+  case captureScreen(ScreenshotRequest)
+  case readLog(LogRequest)
   case removeWorkspace(id: String, force: Bool)
   case measureResources
   case measureResourcesEverywhere
@@ -108,6 +110,7 @@ public enum Response: Codable, Sendable, Equatable {
   case released(simulatorIDs: [String])
   case jobStarted
   case jobWaiting
+  case outputEnded
   case jobs(JobOverview)
   case commits([String])
   case workspace(Workspace)
