@@ -29,11 +29,13 @@ struct HostSummary: Equatable, Identifiable {
   let id: String
   let name: String
   let status: String
+  let isReachable: Bool
   let load: Load?
 
   init(_ host: HostResources) {
     id = host.host?.id ?? Self.localID
     name = host.host?.name ?? "This Mac"
+    isReachable = host.isReachable
     guard let resources = host.resources else {
       status =
         host.isReachable

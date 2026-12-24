@@ -33,8 +33,8 @@ public struct RepositorySnapshot: Sendable {
     guard try await git.succeeds("rev-parse", "--is-inside-work-tree") else {
       throw GitError(
         description: """
-          \(path) is not in a Git repository, so it cannot be sent. If it already exists on the \
-          other Mac, use --no-copy.
+          \(path) is not in a Git repository, so it cannot be copied. If the Mac to run on already \
+          has it, start the session without a copy.
           """)
     }
     let top = git.at(

@@ -86,6 +86,13 @@ final class SidebarViewController: NSViewController {
     if let selectedID, selectedID != selected { onSelect(selectedID) }
   }
 
+  func select(_ id: SidebarRow.ID) {
+    if let row = rows.firstIndex(where: { $0.id == id }) {
+      table.selectRowIndexes([row], byExtendingSelection: false)
+      table.scrollRowToVisible(row)
+    }
+  }
+
   private var selectedID: SidebarRow.ID? {
     rows.indices.contains(table.selectedRow) ? rows[table.selectedRow].id : nil
   }

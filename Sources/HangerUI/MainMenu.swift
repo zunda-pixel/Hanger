@@ -24,6 +24,7 @@ enum MainMenu {
       })
     main.addItem(
       submenu("Session") {
+        $0.addItem(item("New Session…", #selector(MainWindowController.newSession(_:)), "n"))
         $0.addItem(item("Stop Session…", #selector(MainWindowController.stopSession(_:)), "."))
       })
     main.addItem(

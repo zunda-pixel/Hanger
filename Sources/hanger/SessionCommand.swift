@@ -2,6 +2,7 @@ import ArgumentParser
 import Foundation
 import HangerClient
 import HangerCore
+import HangerLauncher
 
 struct SessionCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
@@ -83,30 +84,22 @@ struct SessionCommand: AsyncParsableCommand {
       let client =
         choosesHost ? try await HostTable.leastBusy() : try await HostTable.client(on: on)
       let directory = URL(filePath: repo, directoryHint: .isDirectory).standardizedFileURL
-      var path = directory.path(percentEncoded: false)
-      if path.count > 1, path.hasSuffix("/") { path.removeLast() }
-      var copy: Workspace?
+      var path = directory.directoryPath
       if let workspace {
         path = try WorkspaceTable.find(workspace, in: try await client.workspaces()).directory
-      } else if sendsCopy {
-        let sent = try await WorkspaceTable.send(directory, branch: branch, to: client)
-        copy = sent
-        path = sent.directory
       }
-      let session: Session
-      do {
-        session = try await client.createSession(
-          SessionRequest(
-            agent: agent,
-            workingDirectory: path,
-            resume: continueLatest ? .latest : resume.map(Resume.conversation),
-            arguments: arguments,
-            executable: executable,
-            size: Terminal.size ?? .standard))
-      } catch {
-        if let copy { _ = try? await client.removeWorkspace(copy.id) }
-        throw error
-      }
+      let request = SessionRequest(
+        agent: agent,
+        workingDirectory: path,
+        resume: continueLatest ? .latest : resume.map(Resume.conversation),
+        arguments: arguments,
+        executable: executable,
+        size: Terminal.size ?? .standard)
+      let session =
+        sendsCopy
+        ? try await client.createSession(request, inCopyOf: directory, branch: branch) {
+          FileHandle.standardError.write(Data((WorkspaceTable.describe($0) + "\n").utf8))
+        } : try await client.createSession(request)
       if detach {
         print(session.id.uuidString)
       } else {

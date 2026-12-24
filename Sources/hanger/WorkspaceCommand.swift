@@ -2,7 +2,7 @@ import ArgumentParser
 import Foundation
 import HangerClient
 import HangerCore
-import HangerGit
+import HangerLauncher
 
 struct WorkspaceCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
@@ -75,28 +75,12 @@ enum WorkspaceTable {
     return match
   }
 
-  static func send(
-    _ directory: URL,
-    branch: String?,
-    to client: DaemonClient
-  ) async throws -> Workspace {
-    try await RepositorySnapshot.withSnapshot(of: directory) { snapshot in
-      if !snapshot.missingPaths.isEmpty {
-        let line =
-          "Not sent, as Git tracks them separately: "
-          + snapshot.missingPaths.joined(separator: ", ") + "\n"
-        FileHandle.standardError.write(Data(line.utf8))
-      }
-      let commits = try await client.commits(of: snapshot.repository)
-      let bundle = try await snapshot.bundle(excluding: commits)
-      let size = Int64(try bundle.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-      let line =
-        "Sending \(snapshot.repository.name) (\(size.formatted(.byteCount(style: .file))))…\n"
-      FileHandle.standardError.write(Data(line.utf8))
-      return try await client.createWorkspace(
-        WorkspaceRequest(
-          repository: snapshot.repository, branch: branch, subdirectory: snapshot.subdirectory),
-        from: bundle)
+  static func describe(_ event: CopyEvent) -> String {
+    switch event {
+    case .leavingOut(let paths):
+      "Not sent, as Git tracks them separately: \(paths.joined(separator: ", "))"
+    case .sending(let repository, let byteCount):
+      "Sending \(repository) (\(byteCount.formatted(.byteCount(style: .file))))…"
     }
   }
 }

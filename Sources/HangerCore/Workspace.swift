@@ -85,3 +85,10 @@ public struct WorkspaceStatus: Codable, Sendable, Equatable {
     self.byteCount = byteCount
   }
 }
+
+extension URL {
+  public var directoryPath: String {
+    let path = path(percentEncoded: false)
+    return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+  }
+}
