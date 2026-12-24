@@ -1,6 +1,7 @@
 import AppKit
 import HangerClient
 import HangerCore
+import SwiftTerm
 import Testing
 
 @testable import HangerUI
@@ -53,6 +54,28 @@ import Testing
     let content = try #require(controller.window?.contentView)
     content.layoutSubtreeIfNeeded()
     return try #require(find(content))
+  }
+
+  @Test func aClickInTheSidebarLetsTheUserTypeInTheSession() async throws {
+    let session = Session(agent: .claude, workingDirectory: "/src/app")
+    let host = overview(nil, resources(), [session])
+    let monitor = HostMonitor { [host] }
+    await monitor.refresh()
+    let controller = window(for: monitor)
+    let window = try #require(controller.window)
+    let split = try #require(controller.contentViewController as? NSSplitViewController)
+    let sidebar = try #require(split.splitViewItems.first?.viewController.view as? NSScrollView)
+    let table = try #require(sidebar.documentView as? NSTableView)
+
+    table.selectRowIndexes([1], byExtendingSelection: false)
+    #expect(table.sendAction(table.action, to: table.target))
+    // The table takes the focus after it has sent its action.
+    window.makeFirstResponder(table)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !(controller.window?.firstResponder is TerminalView), .now < deadline {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    #expect(controller.window?.firstResponder is TerminalView)
   }
 
   @Test func summarizesTheLoad() throws {

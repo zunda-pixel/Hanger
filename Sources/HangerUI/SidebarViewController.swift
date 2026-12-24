@@ -108,7 +108,7 @@ final class SidebarViewController: NSViewController {
   }
 
   @objc private func clicked() {
-    if rows.indices.contains(table.clickedRow) { onClick() }
+    Task { onClick() }
   }
 }
 

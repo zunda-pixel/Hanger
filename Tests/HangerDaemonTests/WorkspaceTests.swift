@@ -217,7 +217,9 @@ import Testing
     }
     #expect(
       arguments("xcrun", "xcodebuild", "-scheme", "App", "test")
-        == ["xcrun", "xcodebuild", "-derivedDataPath", "/out/DerivedData", "-scheme", "App", "test"])
+        == [
+          "xcrun", "xcodebuild", "-derivedDataPath", "/out/DerivedData", "-scheme", "App", "test",
+        ])
     // xcodebuild refuses the option without a scheme, and the others do not need it.
     for command in [
       ["xcodebuild", "-target", "App", "build"], ["xcodebuild", "-resolvePackageDependencies"],
@@ -235,9 +237,12 @@ import Testing
       let build = try await borrow(fixture)
       await fixture.manager.giveBack(build)
       #expect(build.id != session.id)
-      try await fixture.manager.requireAvailable(session.path)
+      #expect(
+        try await fixture.manager.availableWorkspace(containing: session.path + "/Sub")?.id
+          == session.id)
+      #expect(try await fixture.manager.availableWorkspace(containing: "/tmp") == nil)
       await #expect(throws: WorkspaceError.self) {
-        try await fixture.manager.requireAvailable(build.path)
+        try await fixture.manager.availableWorkspace(containing: build.path)
       }
     }
   }
@@ -488,10 +493,15 @@ import Testing
       let manager = fixture.manager
       await #expect(throws: WorkspaceError.self) {
         try await manager.remove(workspace.id, force: true) { _ in
-          (try? await manager.requireAvailable(workspace.directory)) == nil
+          do {
+            _ = try await manager.availableWorkspace(containing: workspace.directory)
+            return false
+          } catch {
+            return true
+          }
         }
       }
-      try await manager.requireAvailable(workspace.directory)
+      #expect(try await manager.availableWorkspace(containing: workspace.directory) == workspace)
     }
   }
 

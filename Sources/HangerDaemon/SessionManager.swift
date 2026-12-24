@@ -62,7 +62,10 @@ public actor SessionManager {
     entries[id]?.session.state.isAlive ?? false
   }
 
-  func create(_ request: SessionRequest) throws -> Session {
+  func create(
+    _ request: SessionRequest,
+    name: String? = nil
+  ) throws -> Session {
     guard !isShuttingDown else { throw SessionError.shuttingDown }
     var isDirectory: ObjCBool = false
     guard
@@ -72,7 +75,9 @@ public actor SessionManager {
 
     try shims?.install()
 
-    let session = Session(agent: request.agent, workingDirectory: request.workingDirectory)
+    let session = Session(
+      agent: request.agent, workingDirectory: request.workingDirectory,
+      name: name)
     let shell = LoginShell(environment: environment)
     let base = LoginShell.environment(from: environment, sessionID: session.id.uuidString)
     let command = try request.agentCommand(

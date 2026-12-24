@@ -165,8 +165,11 @@ public final class DaemonServer: Sendable {
       let status = DaemonStatus(version: HangerVersion.current, processID: getpid())
       try await connection.send(Response.status(status))
     case .createSession(let request):
-      try await workspaces.requireAvailable(request.workingDirectory)
-      try await connection.send(Response.session(manager.create(request)))
+      let workspace = try await workspaces.availableWorkspace(containing: request.workingDirectory)
+      let isWholeCopy = workspace?.path == request.workingDirectory
+      let session = try await manager.create(
+        request, name: isWholeCopy ? workspace?.repository.name : nil)
+      try await connection.send(Response.session(session))
     case .listSessions:
       try await connection.send(Response.sessions(manager.sessions))
     case .listSessionsEverywhere:
