@@ -69,6 +69,8 @@ public indirect enum Request: Codable, Sendable, Equatable {
   case listSimulators
   case takeSimulator(SimulatorRequest)
   case releaseSimulator(SimulatorRelease)
+  case startJob(Job)
+  case listJobs
   case listCommits(Repository)
   case createWorkspace(WorkspaceRequest)
   case listWorkspaces
@@ -103,6 +105,8 @@ public enum Response: Codable, Sendable, Equatable {
   case simulators(SimulatorOverview)
   case simulator(SimulatorDevice)
   case released(simulatorIDs: [String])
+  case jobStarted
+  case jobs(JobOverview)
   case commits([String])
   case workspace(Workspace)
   case workspaces([WorkspaceStatus])

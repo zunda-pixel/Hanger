@@ -103,6 +103,21 @@ enum ShimmedTool: String {
     }
   }
 
+  func build(
+    _ arguments: [String],
+    directory: String
+  ) -> XcodeBuild? {
+    switch self {
+    case .xcodebuild:
+      return XcodeBuild(arguments: arguments, directory: directory)
+    case .xcrun:
+      guard let (index, name) = Self.launchedTool(in: arguments), name == "xcodebuild" else {
+        return nil
+      }
+      return XcodeBuild(arguments: Array(arguments[(index + 1)...]), directory: directory)
+    }
+  }
+
   func check(
     _ arguments: [String],
     against simulators: SessionSimulators

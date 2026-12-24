@@ -13,15 +13,21 @@ public final class DaemonServer: Sendable {
   private let simulators: SimulatorPool
   private let peers: PeerService
   private let workspaces: WorkspaceManager
-  private let monitor = ResourceMonitor()
+  private let monitor: ResourceMonitor
+  private let jobs: JobQueue
 
   public init(
     paths: HangerPaths,
     manager: SessionManager,
     simulators: SimulatorPool = SimulatorPool(),
     peers: PeerService? = nil,
-    workspaces: WorkspaceManager? = nil
+    workspaces: WorkspaceManager? = nil,
+    jobs: JobQueue? = nil
   ) {
+    let monitor = ResourceMonitor()
+    self.monitor = monitor
+    self.jobs =
+      jobs ?? JobQueue { try await monitor.snapshot(sessions: [:], volume: paths.root) }
     self.paths = paths
     self.manager = manager
     self.simulators = simulators
@@ -94,7 +100,9 @@ public final class DaemonServer: Sendable {
     try FileManager.default.createDirectory(
       at: paths.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     var info = stat()
-    guard unsafe stat(path, &info) == 0 else { throw POSIXFailure(operation: "stat \(path)", code: errno) }
+    guard unsafe stat(path, &info) == 0 else {
+      throw POSIXFailure(operation: "stat \(path)", code: errno)
+    }
     guard info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
       throw DaemonStartError(
         description: "\(path) must belong to you and be closed to others. Run: chmod 700 '\(path)'")
@@ -175,17 +183,16 @@ public final class DaemonServer: Sendable {
     case .listSimulators:
       try await connection.send(Response.simulators(simulators.overview()))
     case .takeSimulator(let request):
-      try await whileConnected(connection) { [self] in
-        let response: Response
-        do {
-          response = .simulator(try await takeSimulator(request))
-        } catch {
-          response = .failure(message: "\(error)")
-        }
-        try await connection.send(response)
-      }
+      try await answer(connection) { [self] in .simulator(try await takeSimulator(request)) }
     case .releaseSimulator(let release):
       try await connection.send(Response.released(simulatorIDs: simulators.release(release)))
+    case .startJob(let job):
+      try await answer(connection) { [jobs] in
+        try await jobs.start(job)
+        return .jobStarted
+      }
+    case .listJobs:
+      try await connection.send(Response.jobs(jobs.overview))
     case .listCommits(let repository):
       try await connection.send(Response.commits(workspaces.tips(of: repository)))
     case .createWorkspace(let request):
@@ -238,6 +245,21 @@ public final class DaemonServer: Sendable {
       throw SessionError.notFound(id)
     }
     return try await simulators.take(request)
+  }
+
+  private func answer(
+    _ connection: FrameConnection,
+    with response: @escaping @Sendable () async throws -> Response
+  ) async throws {
+    try await whileConnected(connection) {
+      let result: Response
+      do {
+        result = try await response()
+      } catch {
+        result = .failure(message: "\(error)")
+      }
+      try await connection.send(result)
+    }
   }
 
   private func whileConnected(

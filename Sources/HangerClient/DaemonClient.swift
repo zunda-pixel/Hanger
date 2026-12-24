@@ -91,6 +91,19 @@ public struct DaemonClient: Sendable {
     return ids
   }
 
+  public func startJob(_ job: Job) async throws {
+    guard case .jobStarted = try await request(.startJob(job)) else {
+      throw TransportError.unexpectedFrame
+    }
+  }
+
+  public func jobs() async throws -> JobOverview {
+    guard case .jobs(let overview) = try await request(.listJobs) else {
+      throw TransportError.unexpectedFrame
+    }
+    return overview
+  }
+
   public func commits(of repository: Repository) async throws -> [String] {
     guard case .commits(let commits) = try await request(.listCommits(repository)) else {
       throw TransportError.unexpectedFrame
