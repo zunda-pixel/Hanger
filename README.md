@@ -135,6 +135,7 @@ Open `App/Hanger.xcodeproj` in Xcode and run it. The first time, Xcode asks whet
 plug-in, which generates its version information. `hangerd` has to be running already.
 
 - The sidebar lists this Mac and the paired ones with their load, and the sessions on each.
+- Select a Mac to see which session uses each of its simulators, and who is waiting for one.
 - Select a session to use its terminal. Choosing something else detaches, and the session keeps running.
 - Session > New Session… starts Claude Code or Codex in a folder, on the Mac you choose or on the one with the
   most room. Other Macs work in a copy of the repository unless you turn that off.

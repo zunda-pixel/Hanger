@@ -12,7 +12,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
   private let client: DaemonClient
   private let sidebar = SidebarViewController()
   private let content = ContentViewController()
-  private let detail = HostDetailViewController()
+  private let simulators: SimulatorsViewController
+  private let detail: HostDetailViewController
   private var rows: [SidebarRow] = []
   private var selectedID: SidebarRow.ID?
   private var awaitedID: SidebarRow.ID?
@@ -25,6 +26,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
   ) {
     self.monitor = monitor
     self.client = client
+    simulators = SimulatorsViewController {
+      try await client.on($0 == HostSummary.localID ? nil : $0).simulators()
+    }
+    detail = HostDetailViewController(simulators: simulators)
     let split = NSSplitViewController()
     let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
     sidebarItem.minimumThickness = 200
@@ -70,7 +75,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
   }
 
   func windowDidChangeOcclusionState(_ notification: Notification) {
-    monitor.isActive = window?.occlusionState.contains(.visible) ?? false
+    let isVisible = window?.occlusionState.contains(.visible) ?? false
+    monitor.isActive = isVisible
+    simulators.isWindowVisible = isVisible
   }
 
   func show(_ state: HostMonitor.State) {
@@ -111,7 +118,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     case .host(let host):
       window?.title = "Hanger"
       window?.subtitle = ""
-      detail.show(host)
+      let sessions = rows.compactMap { if case .session(let session) = $0 { session } else { nil } }
+      detail.show(
+        host, sessions: sessions.filter { ($0.hostID ?? HostSummary.localID) == host.id })
       content.show(detail)
     case .session(let session):
       window?.title = session.title

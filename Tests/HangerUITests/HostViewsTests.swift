@@ -45,7 +45,10 @@ import Testing
 
   private func table(in controller: MainWindowController) throws -> NSTableView {
     func find(_ view: NSView) -> NSTableView? {
-      view as? NSTableView ?? view.subviews.lazy.compactMap(find).first
+      if let table = view as? NSTableView, table.accessibilityLabel() == "Macs and sessions" {
+        return table
+      }
+      return view.subviews.lazy.compactMap(find).first
     }
     let content = try #require(controller.window?.contentView)
     content.layoutSubtreeIfNeeded()
@@ -136,7 +139,7 @@ import Testing
     let detail = try #require(
       ((controller.contentViewController as? NSSplitViewController)?.splitViewItems.last?
         .viewController as? ContentViewController)?.current as? HostDetailViewController)
-    detail.show(HostSummary(HostResources(host: host, resources: resources())))
+    detail.show(HostSummary(HostResources(host: host, resources: resources())), sessions: [])
     window.layoutIfNeeded()
     #expect(window.frame.size == size)
   }

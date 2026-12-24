@@ -93,6 +93,8 @@ public enum UploadControl: Codable, Sendable, Equatable {
 }
 
 public enum Response: Codable, Sendable, Equatable {
+  public static let unavailableToPeers = "This request is not available from another Mac."
+
   case status(DaemonStatus)
   case session(Session)
   case sessions([Session])

@@ -10,6 +10,15 @@ final class HostDetailViewController: NSViewController {
   private let disk = NSTextField(labelWithString: "")
   private let temperature = NSTextField(labelWithString: "")
   private let grid = NSGridView()
+  private let simulators: SimulatorsViewController
+
+  init(simulators: SimulatorsViewController) {
+    self.simulators = simulators
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
 
   override func loadView() {
     name.font = .preferredFont(forTextStyle: .title1)
@@ -46,19 +55,31 @@ final class HostDetailViewController: NSViewController {
     stack.translatesAutoresizingMaskIntoConstraints = false
     view = NSView()
     view.addSubview(stack)
+    addChild(simulators)
+    simulators.view.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(simulators.view)
     let guide = view.safeAreaLayoutGuide
     NSLayoutConstraint.activate([
       stack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 20),
       stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
       stack.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -24),
+      simulators.view.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 24),
+      simulators.view.leadingAnchor.constraint(equalTo: stack.leadingAnchor),
+      simulators.view.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+      simulators.view.bottomAnchor.constraint(lessThanOrEqualTo: guide.bottomAnchor, constant: -20),
       processor.widthAnchor.constraint(equalToConstant: 260),
       memory.widthAnchor.constraint(equalToConstant: 260),
     ])
   }
 
-  func show(_ host: HostSummary) {
+  func show(
+    _ host: HostSummary,
+    sessions: [SessionSummary]
+  ) {
     loadViewIfNeeded()
-    show(title: host.name, message: host.status)
+    show(name: host.name, message: host.status)
+    simulators.view.isHidden = !host.isReachable
+    simulators.show(hostID: host.isReachable ? host.id : nil, sessions: sessions)
     guard let load = host.load else { return }
     grid.isHidden = false
     processor.show(load.processor)
@@ -75,6 +96,15 @@ final class HostDetailViewController: NSViewController {
     message: String
   ) {
     loadViewIfNeeded()
+    show(name: title, message: message)
+    simulators.view.isHidden = true
+    simulators.show(hostID: nil, sessions: [])
+  }
+
+  private func show(
+    name title: String,
+    message: String
+  ) {
     name.stringValue = title
     status.stringValue = message
     grid.isHidden = true
