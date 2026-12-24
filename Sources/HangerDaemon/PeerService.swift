@@ -387,16 +387,38 @@ public actor PeerService {
 
   func sessions() async -> [HostSessions] {
     await onEachHost { host in
-      let response = try? await withDeadline(Self.reachDeadline) { [self] in
-        let connection = try await connect(to: host)
-        defer { connection.cancel() }
-        try await connection.send(PeerRequest.request(.listSessions))
-        return try await connection.receive(Response.self)
-      }
-      guard case .sessions(let sessions) = response else {
+      guard case .success(.sessions(let sessions)) = await self.answer(to: .listSessions, from: host) else {
         return HostSessions(host: host, sessions: nil)
       }
       return HostSessions(host: host, sessions: sessions)
+    }
+  }
+
+  func resources() async -> [HostResources] {
+    await onEachHost { host in
+      guard let answer = await self.answer(to: .measureResources, from: host) else {
+        return HostResources(host: host, isReachable: false, resources: nil)
+      }
+      guard case .success(.resources(let resources)) = answer else {
+        return HostResources(host: host, resources: nil)
+      }
+      return HostResources(host: host, resources: resources)
+    }
+  }
+
+  private func answer(
+    to request: Request,
+    from host: PairedHost
+  ) async -> Result<Response, any Error>? {
+    try? await withDeadline(Self.reachDeadline) { [self] in
+      let connection = try await connect(to: host)
+      defer { connection.cancel() }
+      do {
+        try await connection.send(PeerRequest.request(request))
+        return .success(try await connection.receive(Response.self))
+      } catch {
+        return .failure(error)
+      }
     }
   }
 

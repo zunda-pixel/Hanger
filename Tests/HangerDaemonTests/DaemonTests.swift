@@ -415,6 +415,15 @@ import Testing
     }
   }
 
+  @Test func measuresEveryMac() async throws {
+    try await withPairedDaemons { near, far, host in
+      let session = try await far.createSession(request("read a"))
+      let hosts = try await near.resourcesEverywhere()
+      #expect(hosts.map(\.host) == [nil, host])
+      #expect(hosts.map { $0.resources?.sessions.map(\.sessionID) } == [[], [session.id]])
+    }
+  }
+
   @Test func reportsAFailedUploadWithoutWaitingForAllOfIt() async throws {
     try await withPairedDaemons { near, far, host in
       let bundle = near.paths.root.appending(path: "large")
