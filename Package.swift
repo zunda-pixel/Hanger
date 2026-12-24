@@ -20,6 +20,7 @@ let package = Package(
   products: [
     .library(name: "HangerCore", targets: ["HangerCore"]),
     .library(name: "HangerClient", targets: ["HangerClient"]),
+    .library(name: "HangerUI", targets: ["HangerUI"]),
     .executable(name: "hanger", targets: ["hanger"]),
     .executable(name: "hangerd", targets: ["hangerd"]),
     .executable(name: "hanger-shim", targets: ["hanger-shim"]),
@@ -56,6 +57,7 @@ let package = Package(
         .product(name: "MCP", package: "swift-sdk"),
       ]
     ),
+    .target(name: "HangerUI", dependencies: ["HangerCore", "HangerClient"]),
     .executableTarget(
       name: "hanger",
       dependencies: [
@@ -73,6 +75,7 @@ let package = Package(
     .executableTarget(name: "hanger-shim", dependencies: ["HangerCore", "HangerClient"]),
     .testTarget(name: "HangerCoreTests", dependencies: ["HangerCore"]),
     .testTarget(name: "HangerClientTests", dependencies: ["HangerCore", "HangerClient"]),
+    .testTarget(name: "HangerUITests", dependencies: ["HangerCore", "HangerUI"]),
     .testTarget(name: "HangerShimTests", dependencies: ["HangerCore", "hanger-shim"]),
     .testTarget(
       name: "HangerCLITests",
