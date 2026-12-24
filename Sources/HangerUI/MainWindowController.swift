@@ -10,6 +10,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
   private let monitor: HostMonitor
   private let client: DaemonClient
+  private let watcher: SessionWatcher?
   private let sidebar = SidebarViewController()
   private let content = ContentViewController()
   private let simulators: SimulatorsViewController
@@ -22,9 +23,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
   init(
     monitor: HostMonitor,
-    client: DaemonClient
+    client: DaemonClient,
+    watcher: SessionWatcher? = nil
   ) {
     self.monitor = monitor
+    self.watcher = watcher
     self.client = client
     simulators = SimulatorsViewController {
       try await client.on($0 == HostSummary.localID ? nil : $0).simulators()
@@ -58,6 +61,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     sidebar.onClick = { [weak self] in
       (self?.content.current as? SessionViewController)?.focus()
     }
+    watcher?.isViewing = { [weak self] in self?.isViewing($0) ?? false }
     show(monitor.state)
     observation = Task { [weak self, monitor] in
       for await state in Observations({ monitor.state }) {
@@ -72,6 +76,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
   isolated deinit {
     observation?.cancel()
     monitor.isActive = false
+  }
+
+  func windowDidBecomeKey(_ notification: Notification) {
+    if let selectedID, isViewing(selectedID) { watcher?.viewed(selectedID) }
   }
 
   func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -127,6 +135,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
       window?.subtitle = session.status
       if (content.current as? SessionViewController)?.id != session.id {
         content.show(SessionViewController(id: session.id, client: client.on(session.hostID)))
+        if let selectedID { watcher?.viewed(selectedID) }
       }
     case nil:
       break
@@ -188,6 +197,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     await alert.beginSheetModal(for: window)
   }
 
+  func reveal(_ id: SidebarRow.ID) {
+    showWindow(nil)
+    NSApplication.shared.activate()
+    openWhenListed(id)
+  }
+
+  private func isViewing(_ id: SidebarRow.ID) -> Bool {
+    NSApplication.shared.isActive && window?.isKeyWindow == true && selectedID == id
+      && content.current is SessionViewController
+  }
+
   private func openWhenListed(_ id: SidebarRow.ID) {
     awaitedID = id
     guard sidebar.select(id) else { return }
@@ -203,12 +223,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     alert.addButton(withTitle: "Stop Session").hasDestructiveAction = true
     alert.addButton(withTitle: "Cancel")
     let client = client.on(session.hostID)
-    Task { [monitor] in
+    Task { [monitor, watcher] in
       guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+      watcher?.expectEnd(of: session.id)
       do {
         _ = try await client.stopSession(session.id)
         await monitor.refresh()
       } catch {
+        watcher?.forgetExpectedEnd(of: session.id)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "“\(session.title)” could not be stopped."

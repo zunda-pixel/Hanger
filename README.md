@@ -139,6 +139,8 @@ plug-in, which generates its version information. `hangerd` has to be running al
 - Select a session to use its terminal. Choosing something else detaches, and the session keeps running.
 - Session > New Session… starts Claude Code or Codex in a folder, on the Mac you choose or on the one with the
   most room. Other Macs work in a copy of the repository unless you turn that off.
+- A notification tells you when a session waits for you or ends, even while the window is closed. Click it to open
+  the session. The app has to be running.
 - Session > Stop Session… ends the agent.
 
 ## Sharing simulators

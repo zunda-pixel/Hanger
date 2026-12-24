@@ -14,10 +14,17 @@ public enum HangerApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-  private lazy var window = {
-    let client = DaemonClient()
-    return MainWindowController(monitor: HostMonitor(client: client), client: client)
-  }()
+  private let client = DaemonClient()
+  private lazy var notifier: SystemNotifier = SystemNotifier { [weak self] in
+    self?.window.reveal($0)
+  }
+  private lazy var watcher: SessionWatcher = SessionWatcher(client: client, notifier: notifier)
+  private lazy var window: MainWindowController = MainWindowController(
+    monitor: HostMonitor(client: client), client: client, watcher: watcher)
+
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    watcher.start()
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     window.window?.setFrameAutosaveName("Main")
