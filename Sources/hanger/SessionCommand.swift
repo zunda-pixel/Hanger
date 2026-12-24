@@ -97,9 +97,9 @@ struct SessionCommand: AsyncParsableCommand {
         size: Terminal.size ?? .standard)
       let session =
         sendsCopy
-        ? try await client.createSession(request, inCopyOf: directory, branch: branch) {
+        ? try await client.startSession(request, inCopyOf: directory, branch: branch) {
           FileHandle.standardError.write(Data((WorkspaceTable.describe($0) + "\n").utf8))
-        } : try await client.createSession(request)
+        } : try await client.startSession(request)
       if detach {
         print(session.id.uuidString)
       } else {

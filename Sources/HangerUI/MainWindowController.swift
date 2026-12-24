@@ -14,6 +14,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
   private let detail = HostDetailViewController()
   private var rows: [SidebarRow] = []
   private var selectedID: SidebarRow.ID?
+  private var awaitedID: SidebarRow.ID?
   private var lastDraft = SessionDraft()
   private var observation: Task<Void, Never>?
 
@@ -45,6 +46,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     sidebar.onSelect = { [weak self] id in
       self?.selectedID = id
+      self?.awaitedID = nil
       self?.showSelection()
     }
     sidebar.onClick = { [weak self] in
@@ -81,8 +83,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
       show(title: "Can't Reach Hanger", message: message)
     case .loaded(let hosts):
       rows = SidebarRow.rows(for: hosts)
+      let awaited = awaitedID
       sidebar.show(rows, selecting: selectedID)
       showSelection()
+      if let awaited { openWhenListed(awaited) }
     }
     window?.toolbar?.validateVisibleItems()
   }
@@ -154,16 +158,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     _ session: StartedSession,
     skipped: [String] = []
   ) async {
+    awaitedID = .session(session.id, host: session.hostID ?? HostSummary.localID)
     await monitor.refresh()
     show(monitor.state)
-    sidebar.select(.session(session.id, host: session.hostID ?? HostSummary.localID))
-    (content.current as? SessionViewController)?.focus()
     guard !skipped.isEmpty, let window else { return }
     let alert = NSAlert()
     alert.messageText = "Some folders were not copied."
     alert.informativeText =
       "Git tracks them separately: \(skipped.formatted(.list(type: .and)))."
     await alert.beginSheetModal(for: window)
+  }
+
+  private func openWhenListed(_ id: SidebarRow.ID) {
+    awaitedID = id
+    guard sidebar.select(id) else { return }
+    awaitedID = nil
+    (content.current as? SessionViewController)?.focus()
   }
 
   @objc func stopSession(_ sender: Any?) {

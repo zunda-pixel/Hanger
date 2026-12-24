@@ -106,16 +106,24 @@ public struct DaemonClient: Sendable {
     defer { connection.cancel() }
     try await send(.createWorkspace(request), on: connection)
     let response = try await withThrowingTaskGroup(of: Response?.self) { group in
-      group.addTask { try await connection.receive(Response.self) }
+      group.addTask { try await Task { try await connection.receive(Response.self) }.value }
       group.addTask {
         let file = try FileHandle(forReadingFrom: bundle)
         defer { try? file.close() }
         do {
-          while let data = try file.read(upToCount: Self.uploadChunkLength), !data.isEmpty {
-            try await connection.send(.bytes(data))
+          try await withTaskCancellationHandler {
+            while let data = try file.read(upToCount: Self.uploadChunkLength), !data.isEmpty {
+              try await connection.send(.bytes(data))
+            }
+          } onCancel: {
+            connection.cancel()
           }
+          try Task.checkCancellation()
           try await connection.send(UploadControl.finished)
-        } catch is NWError {
+        } catch is NWError where !Task.isCancelled {
+        } catch {
+          connection.cancel()
+          throw error
         }
         return nil
       }

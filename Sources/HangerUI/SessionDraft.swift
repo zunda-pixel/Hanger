@@ -62,11 +62,11 @@ struct SessionDraft: Equatable, Sendable {
     let session: Session
     if usesCopy {
       let branch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
-      session = try await client.createSession(
+      session = try await client.startSession(
         request, inCopyOf: folder, branch: branch.isEmpty ? nil : branch,
         environment: environment, onEvent: onEvent)
     } else {
-      session = try await client.createSession(request)
+      session = try await client.startSession(request)
     }
     return StartedSession(id: session.id, hostID: hostID)
   }

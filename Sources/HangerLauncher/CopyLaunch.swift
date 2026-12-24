@@ -9,7 +9,15 @@ public enum CopyEvent: Sendable, Equatable {
 }
 
 extension DaemonClient {
-  public func createSession(
+  public func startSession(_ request: SessionRequest) async throws -> Session {
+    try Task.checkCancellation()
+    let session = try await Task { try await createSession(request) }.value
+    guard Task.isCancelled else { return session }
+    _ = try? await Task { try await stopSession(session.id) }.value
+    throw CancellationError()
+  }
+
+  public func startSession(
     _ request: SessionRequest,
     inCopyOf directory: URL,
     branch: String?,
@@ -19,10 +27,9 @@ extension DaemonClient {
     let copy = try await sendCopy(
       of: directory, branch: branch, environment: environment, onEvent: onEvent)
     do {
-      try Task.checkCancellation()
       var request = request
       request.workingDirectory = copy.directory
-      return try await createSession(request)
+      return try await startSession(request)
     } catch {
       _ = try? await Task { try await removeWorkspace(copy.id) }.value
       throw error

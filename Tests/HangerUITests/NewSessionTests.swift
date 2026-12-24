@@ -154,19 +154,25 @@ import Testing
     #expect(!started)
   }
 
+  /// A stand-in for the agent and a repository.
+  private func prepare(_ test: TestDaemon) async throws -> (source: URL, git: Git) {
+    let agent = test.tools.appending(path: "claude")
+    try Data("#!/bin/sh\nsleep 60\n".utf8).write(to: agent)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o755], ofItemAtPath: agent.path(percentEncoded: false))
+    let source = test.root.appending(path: "source", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    let git = Git(directory: source, environment: test.environment)
+    try await git("init", "--quiet")
+    try await git(
+      "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet",
+      "--allow-empty", "-m", "First")
+    return (source, git)
+  }
+
   @Test func startsInTheFolderOrInACopy() async throws {
     try await withDaemon { client, test in
-      let agent = test.tools.appending(path: "claude")
-      try Data("#!/bin/sh\nsleep 60\n".utf8).write(to: agent)
-      try FileManager.default.setAttributes(
-        [.posixPermissions: 0o755], ofItemAtPath: agent.path(percentEncoded: false))
-      let source = test.root.appending(path: "source", directoryHint: .isDirectory)
-      try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-      let git = Git(directory: source, environment: test.environment)
-      try await git("init", "--quiet")
-      try await git(
-        "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet",
-        "--allow-empty", "-m", "First")
+      let (source, _) = try await prepare(test)
       try Data("new".utf8).write(to: source.appending(path: "new.txt"))
 
       var draft = SessionDraft()
@@ -191,11 +197,46 @@ import Testing
         agent: .claude, workingDirectory: "",
         arguments: [String(repeating: "x", count: 2 << 20)])
       await #expect(throws: DaemonClientError.self) {
-        try await client.createSession(
+        try await client.startSession(
           request, inCopyOf: source, branch: nil, environment: test.environment
         ) { _ in }
       }
       #expect(try await client.workspaces().count == 1)
+    }
+  }
+
+  @Test func leavesNothingBehindWhenCancelled() async throws {
+    try await withDaemon { client, test in
+      let (source, _) = try await prepare(test)
+      for number in 0..<400 {
+        try Data("\(number)".utf8).write(to: source.appending(path: "\(number).txt"))
+      }
+      var draft = SessionDraft()
+      draft.folder = source
+      for usesCopy in [false, true] {
+        draft.usesCopy = usesCopy
+        for delay in [0, 1, 5, 20, 50, 100, 200] {
+          let (sending, continuation) = AsyncStream.makeStream(of: Void.self)
+          let start = Task { [draft] in
+            if !usesCopy { continuation.yield() }
+            return try await draft.start(on: client, environment: test.environment) {
+              if case .sending = $0 { continuation.yield() }
+            }
+          }
+          for await _ in sending { break }
+          try await Task.sleep(for: .milliseconds(delay))
+          start.cancel()
+          if let session = try? await start.value {
+            // It was too late to cancel.
+            _ = try await client.stopSession(session.id)
+            for copy in try await client.workspaces() {
+              _ = try await client.removeWorkspace(copy.workspace.id)
+            }
+          }
+          #expect(try await client.sessions().allSatisfy { !$0.state.isAlive }, "\(delay) ms")
+          #expect(try await client.workspaces().isEmpty, "\(delay) ms")
+        }
+      }
     }
   }
 
@@ -210,6 +251,34 @@ import Testing
     await monitor.refresh()
     controller.show(monitor.state)
     await controller.open(StartedSession(id: new.id, hostID: nil))
+    #expect(controller.window?.title == "site")
+  }
+
+  @Test func waitsForTheNewSessionToBeListed() async throws {
+    let old = Session(agent: .claude, workingDirectory: "/src/app")
+    let new = Session(agent: .codex, workingDirectory: "/src/site")
+    let listed = Mutex([old])
+    let monitor = HostMonitor {
+      [
+        HostOverview(
+          resources: HostResources(host: nil, resources: nil), sessions: listed.withLock { $0 })
+      ]
+    }
+    let controller = MainWindowController(
+      monitor: monitor, client: DaemonClient(paths: HangerPaths(root: URL(filePath: "/tmp/none"))))
+    await controller.open(StartedSession(id: old.id, hostID: nil))
+    #expect(controller.window?.title == "app")
+    let focused = controller.window?.firstResponder
+    #expect(focused !== controller.window)
+    controller.window?.makeFirstResponder(nil)
+
+    // Typing must not reach the session that was open before.
+    await controller.open(StartedSession(id: new.id, hostID: nil))
+    #expect(controller.window?.firstResponder !== focused)
+
+    listed.withLock { $0.append(new) }
+    await monitor.refresh()
+    controller.show(monitor.state)
     #expect(controller.window?.title == "site")
   }
 
