@@ -28,7 +28,7 @@ import Testing
   private func sheet(
     _ draft: SessionDraft = SessionDraft(),
     hosts: [HostSummary],
-    start: @escaping NewSessionViewController.Start = { _, _ in throw Failure() },
+    start: @escaping NewSessionViewController.Start = { _, _, _ in throw Failure() },
     onStart: @escaping (StartedSession, SessionDraft, [String]) -> Void = { _, _, _ in }
   ) -> NewSessionViewController {
     let sheet = NewSessionViewController(
@@ -102,7 +102,7 @@ import Testing
     let attempts = Mutex<[SessionDraft]>([])
     let session = StartedSession(id: UUID(), hostID: "studio")
     var started: (StartedSession, [String])?
-    let sheet = sheet(hosts: [host(nil), host("studio")]) { draft, onEvent in
+    let sheet = sheet(hosts: [host(nil), host("studio")]) { draft, _, onEvent in
       attempts.withLock { $0.append(draft) }
       if attempts.withLock({ $0.count }) == 1 { throw Failure() }
       onEvent(.leavingOut(paths: ["vendor/lib"]))
@@ -134,7 +134,7 @@ import Testing
     let isCancelled = Mutex(false)
     let isStarted = Mutex(false)
     var started = false
-    let sheet = sheet(hosts: [host(nil)]) { _, _ in
+    let sheet = sheet(hosts: [host(nil)]) { _, _, _ in
       isStarted.withLock { $0 = true }
       do {
         try await Task.sleep(for: .seconds(60))
@@ -152,6 +152,41 @@ import Testing
     try await wait("cancellation") { isCancelled.withLock { $0 } }
     try await Task.sleep(for: .milliseconds(50))
     #expect(!started)
+  }
+
+  @Test(arguments: [true, false])
+  func eitherOpensOrCancels(cancelsFirst: Bool) async throws {
+    let session = StartedSession(id: UUID(), hostID: nil)
+    let (gate, opener) = AsyncStream.makeStream(of: Void.self)
+    let accepted = Mutex<Bool?>(nil)
+    var started: StartedSession?
+    let sheet = sheet(hosts: [host(nil)]) { _, accept, _ in
+      if !cancelsFirst {
+        let answer = await accept()
+        accepted.withLock { $0 = answer }
+      }
+      await Task { for await _ in gate { break } }.value
+      if cancelsFirst {
+        let answer = await accept()
+        accepted.withLock { $0 = answer }
+      }
+      return session
+    } onStart: { new, _, _ in
+      started = new
+    }
+    sheet.choose(folder)
+    sheet.startButton.performClick(nil)
+    if !cancelsFirst { try await wait("acceptance") { accepted.withLock { $0 } != nil } }
+    sheet.cancelButton.performClick(nil)
+    opener.yield()
+    try await wait("an answer") { accepted.withLock { $0 } != nil }
+    if cancelsFirst {
+      try await Task.sleep(for: .milliseconds(50))
+    } else {
+      try await wait("start") { started != nil }
+    }
+    #expect(accepted.withLock { $0 } == !cancelsFirst)
+    #expect(started == (cancelsFirst ? nil : session))
   }
 
   /// A stand-in for the agent and a repository.
@@ -215,6 +250,10 @@ import Testing
       draft.folder = source
       for usesCopy in [false, true] {
         draft.usesCopy = usesCopy
+        await #expect(throws: CancellationError.self) {
+          try await draft.start(on: client, environment: test.environment, accept: { false }) { _ in
+          }
+        }
         for delay in [0, 1, 5, 20, 50, 100, 200] {
           let (sending, continuation) = AsyncStream.makeStream(of: Void.self)
           let start = Task { [draft] in
@@ -270,7 +309,6 @@ import Testing
     #expect(controller.window?.title == "app")
     let focused = controller.window?.firstResponder
     #expect(focused !== controller.window)
-    controller.window?.makeFirstResponder(nil)
 
     // Typing must not reach the session that was open before.
     await controller.open(StartedSession(id: new.id, hostID: nil))

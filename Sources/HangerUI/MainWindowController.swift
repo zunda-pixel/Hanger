@@ -147,10 +147,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     contentViewController.presentAsSheet(
       NewSessionViewController(
         draft: draft, hosts: monitor.hosts.map { HostSummary($0.resources) },
-        start: { [client] in try await $0.start(on: client, onEvent: $1) },
+        start: { [client] in try await $0.start(on: client, accept: $1, onEvent: $2) },
         onStart: { [weak self] session, draft, skipped in
           self?.lastDraft = draft
-          Task { [weak self] in await self?.open(session, skipped: skipped) }
+          Task.immediate { [weak self] in await self?.open(session, skipped: skipped) }
         }))
   }
 
@@ -158,6 +158,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     _ session: StartedSession,
     skipped: [String] = []
   ) async {
+    window?.makeFirstResponder(nil)
     awaitedID = .session(session.id, host: session.hostID ?? HostSummary.localID)
     await monitor.refresh()
     show(monitor.state)

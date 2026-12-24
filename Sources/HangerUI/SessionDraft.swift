@@ -44,6 +44,7 @@ struct SessionDraft: Equatable, Sendable {
   func start(
     on client: DaemonClient,
     environment: [String: String] = ProcessInfo.processInfo.environment,
+    accept: @Sendable () async -> Bool = { !Task.isCancelled },
     onEvent: @escaping @Sendable (CopyEvent) -> Void
   ) async throws -> StartedSession {
     guard let folder else { throw DraftError.noFolder }
@@ -64,9 +65,9 @@ struct SessionDraft: Equatable, Sendable {
       let branch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
       session = try await client.startSession(
         request, inCopyOf: folder, branch: branch.isEmpty ? nil : branch,
-        environment: environment, onEvent: onEvent)
+        environment: environment, accept: accept, onEvent: onEvent)
     } else {
-      session = try await client.startSession(request)
+      session = try await client.startSession(request, accept: accept)
     }
     return StartedSession(id: session.id, hostID: hostID)
   }

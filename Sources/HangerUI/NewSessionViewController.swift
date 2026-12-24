@@ -4,7 +4,10 @@ import HangerLauncher
 
 final class NewSessionViewController: NSViewController {
   typealias Start =
-    @Sendable (SessionDraft, @escaping @Sendable (CopyEvent) -> Void) async throws -> StartedSession
+    @Sendable (
+      SessionDraft, _ accept: @Sendable () async -> Bool,
+      _ onEvent: @escaping @Sendable (CopyEvent) -> Void
+    ) async throws -> StartedSession
 
   private static let width: CGFloat = 340
   private static let margin: CGFloat = 20
@@ -15,6 +18,7 @@ final class NewSessionViewController: NSViewController {
   private let onStart: (StartedSession, SessionDraft, [String]) -> Void
   private var places: [SessionDraft.Place] = []
   private var starting: Task<Void, Never>?
+  private var isCancelled = false
 
   let agentButton = NSPopUpButton()
   let folderButton = NSButton(title: "Choose…", target: nil, action: nil)
@@ -202,7 +206,11 @@ final class NewSessionViewController: NSViewController {
     starting = Task { [weak self, draft, start] in
       async let result = Self.result {
         defer { continuation.finish() }
-        return try await start(draft) { continuation.yield($0) }
+        return try await start(draft) {
+          await self?.accept() ?? false
+        } _: {
+          continuation.yield($0)
+        }
       }
       var skipped: [String] = []
       for await event in events {
@@ -214,7 +222,6 @@ final class NewSessionViewController: NSViewController {
         }
       }
       let outcome = await result
-      guard !Task.isCancelled else { return }
       self?.finish(outcome, skipped: skipped)
     }
     update()
@@ -234,6 +241,7 @@ final class NewSessionViewController: NSViewController {
     _ outcome: Result<StartedSession, any Error>,
     skipped: [String]
   ) {
+    guard !isCancelled else { return }
     starting = nil
     switch outcome {
     case .success(let session):
@@ -245,7 +253,13 @@ final class NewSessionViewController: NSViewController {
     }
   }
 
+  private func accept() -> Bool {
+    if !isCancelled { cancelButton.isEnabled = false }
+    return !isCancelled
+  }
+
   @objc private func cancel() {
+    isCancelled = true
     starting?.cancel()
     close()
   }
